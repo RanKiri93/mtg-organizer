@@ -16,7 +16,8 @@
     "emulators": "firebase emulators:start --only auth,firestore --project demo-planeswalk",
     "dev:emulators": "vite --mode emulators",
     "test:sync": "firebase emulators:exec --only auth,firestore --project demo-planeswalk \"vitest run src/data/__tests__/sync.test.ts\"",
-    "android:release": "node scripts/release-android.mjs"
+    "android:release": "node scripts/release-android.mjs",
+    "chatgpt": "node scripts/chatgpt-bridge.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

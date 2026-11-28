@@ -139,7 +139,7 @@ export function ChangesBar({
     <motion.div
       role="region"
       aria-label="Unsaved changes"
-      className="fixed inset-x-0 bottom-0 z-40 px-4 pb-[calc(16px+env(safe-area-inset-bottom,0px))] sm:px-6"
+      className="fixed inset-x-0 bottom-0 z-40 px-4 transition-[right] duration-300 lg:right-[var(--chat-inset,0px)] pb-[calc(16px+env(safe-area-inset-bottom,0px))] sm:px-6"
       initial={{ y: 160, opacity: 0 }}
       animate={{ y: 0, opacity: 1 }}
       exit={{ y: 160, opacity: 0 }}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Link, useBlocker, useNavigate, useParams } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
 import { deleteDeck, saveDeckList, updateDeck, useCard, useDeck, useOwnedMap, useResolvedEntries } from '../data/repo';
@@ -49,6 +49,8 @@ export function DeckPage() {
   const deck = useDeck(id);
   const navigate = useNavigate();
   const editor = useDeckEditorState(deck);
+  const [chatOpen, setChatOpen] = useState(false);
+  const closeChat = useCallback(() => setChatOpen(false), []);
   const dirty = !!editor?.dirty;
 
   const saved = useResolvedEntries(deck?.main);
@@ -121,7 +123,8 @@ export function DeckPage() {
 
   return (
     <EditorProvider value={editor}>
-      <div className="flex flex-col gap-4" style={theme as CSSProperties}>
+      {/* With the chat open on a wide screen, the page makes room for it instead of hiding under it. */}
+      <div className={`flex flex-col gap-4 transition-[padding] duration-300 ${chatOpen ? 'lg:pr-[456px]' : ''}`} style={{ ...(theme as CSSProperties), ['--chat-inset' as string]: chatOpen ? '440px' : '0px' }}>
         <section className="relative flex min-h-[360px] items-end overflow-hidden rounded-[var(--radius-hero)] bg-raised sm:min-h-[440px]">
           {cover?.artCrop && (
             <motion.img
@@ -210,7 +213,20 @@ export function DeckPage() {
             </div>
             <Decklist main={main.entries!} side={side.entries!} owned={owned} format={deck.format} colors={colors} />
             <ManaBase entries={liveMain} format={deck.format} colors={colors} owned={owned} />
-            <DeckChat deck={deck} main={liveMain} side={liveSide} owned={owned} />
+            <DeckChat deck={deck} main={liveMain} side={liveSide} owned={owned} open={chatOpen} onClose={closeChat} />
+            {!chatOpen && (
+              <button
+                type="button"
+                aria-controls="deck-chat"
+                aria-expanded={false}
+                title="Discuss the deck with AI"
+                onClick={() => setChatOpen(true)}
+                className="fixed right-0 top-1/2 z-30 flex -translate-y-1/2 cursor-pointer flex-col items-center gap-2 rounded-l-2xl border border-r-0 border-line bg-raised/95 px-2 py-4 text-[13px] font-semibold text-bone shadow-[-8px_0_24px_rgba(0,0,0,0.4)] backdrop-blur-md hover:bg-raised"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
+                <span className="[writing-mode:vertical-rl] rotate-180">Ask AI</span>
+              </button>
+            )}
             <History deck={deck} />
           </>
         ) : (

@@ -1,14 +1,16 @@
-// Talk the deck through with Claude: it sees the list, your notes and the
-// app's numbers, can search cards and test changes, and offers proposals you
-// apply to your unsaved edits. People without an API key can hand the deck
-// to claude.ai or ChatGPT instead.
+// Talk the deck through with Claude (API key) or ChatGPT (your plan, through
+// the local helper): it sees the list, your notes and the app's numbers, can
+// search cards and test changes, and offers proposals you apply to your
+// unsaved edits. Otherwise the deck can be handed to claude.ai or ChatGPT.
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type Anthropic from '@anthropic-ai/sdk';
+import { Capacitor } from '@capacitor/core';
 import type { Deck } from '../../data/db';
 import { clearDeckChat, resolveCards, saveDeckChat, useDeckChat } from '../../data/repo';
 import { MODELS, errorMessage, loadSettings, saveSettings, type ClaudeSettings, type Effort, type ModelId } from '../../lib/claudeShared';
 import { deckSnapshot, deckUpdate, handoffPrompt, type DeckMeta } from '../../lib/deckChat/context';
 import { runTurn, settle } from '../../lib/deckChat/agent';
+import { bridgeStatus, chatgptErrorMessage, listModels, runTurnChatGPT, signOut, startSignIn, type BridgeStatus, type ChatGPTModel } from '../../lib/deckChat/openai';
 import { applyChanges, changeActions, type Proposal, type ToolEnv } from '../../lib/deckChat/tools';
 import { transcript } from '../../lib/deckChat/transcript';
 import { formatChange, withoutEmpty } from '../../lib/deckDiff';
@@ -16,12 +18,30 @@ import type { Lists } from '../../lib/draft';
 import { searchCards } from '../../lib/scryfall';
 import type { ResolvedEntry } from '../../lib/stats';
 import { Markdown } from '../Markdown';
-import { Button, Panel, fieldClass } from '../ui';
+import { Button, fieldClass } from '../ui';
 import { useEditor } from './editor';
 
 type Msg = Anthropic.Beta.BetaMessageParam;
 
 const WEB_STORAGE = 'deck-chat-web-search';
+const PROVIDER_STORAGE = 'deck-chat-provider';
+const CHATGPT_MODEL_STORAGE = 'chatgpt-model';
+type Provider = 'claude' | 'chatgpt';
+
+const readLocal = (k: string) => {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+};
+const writeLocal = (k: string, v: string) => {
+  try {
+    localStorage.setItem(k, v);
+  } catch {
+    /* storage blocked */
+  }
+};
 const STARTERS = ["What are this deck's weak spots?", 'Is my mana base right?', 'Help me lower the curve', 'Budget upgrades under $5 a card'];
 const TOOL_LABELS: Record<string, string> = {
   search_cards: 'Searching cards…',
@@ -79,6 +99,151 @@ function Settings({ value, onSave, onCancel }: { value: ClaudeSettings; onSave: 
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+function ProviderPicker({ value, onChange }: { value: Provider; onChange: (p: Provider) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chat with">
+      <span className="mr-1 text-[13px] text-muted">Chat with</span>
+      <button type="button" aria-pressed={value === 'claude'} className={chip(value === 'claude')} onClick={() => onChange('claude')}>
+        Claude (API key)
+      </button>
+      <button type="button" aria-pressed={value === 'chatgpt'} className={chip(value === 'chatgpt')} onClick={() => onChange('chatgpt')}>
+        ChatGPT (your plan)
+      </button>
+    </div>
+  );
+}
+
+/** Connects to the local helper, signs in, and picks a model. Polls while something is missing. */
+function ChatGPTSetup({ model, onModel, onReady }: { model: string; onModel: (slug: string) => void; onReady: (ready: boolean) => void }) {
+  const native = Capacitor.isNativePlatform();
+  const [status, setStatus] = useState<BridgeStatus | null | undefined>();
+  const [models, setModels] = useState<ChatGPTModel[]>([]);
+  const [link, setLink] = useState<string>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    if (native) return;
+    let stop = false;
+    const tick = async () => {
+      const s = await bridgeStatus();
+      if (stop) return;
+      setStatus(s);
+      if (s?.signedIn) setLink(undefined);
+    };
+    void tick();
+    // Keep checking until the helper is running and signed in.
+    const id = setInterval(() => {
+      if (!stop) void tick();
+    }, 3000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+    };
+  }, [native]);
+
+  const ready = !!status?.signedIn && status.planUsage && !!model;
+  useEffect(() => onReady(ready), [ready, onReady]);
+
+  useEffect(() => {
+    if (!status?.signedIn) return;
+    listModels()
+      .then((m) => {
+        setModels(m);
+        setError(undefined);
+        if (m.length && !m.some((x) => x.slug === model)) onModel(m[0].slug);
+      })
+      .catch((e) => setError(chatgptErrorMessage(e)));
+    // Load once per sign-in.
+  }, [status?.signedIn, status?.email]);
+
+  const box = 'flex flex-col gap-3 rounded-xl bg-ink p-4 text-[14px]';
+  if (native)
+    return (
+      <div className={box}>
+        <p className="m-0 text-soft">ChatGPT plan chat works on a computer for now: it needs a small helper running next to the app (<code>npm run chatgpt</code>). On the phone, use Claude with an API key or the “Open in ChatGPT” button below.</p>
+      </div>
+    );
+  if (status === undefined) return <div className={`${box} text-muted`}>Looking for the ChatGPT helper…</div>;
+  if (status === null)
+    return (
+      <div className={box}>
+        <p className="m-0 text-soft">
+          To use your ChatGPT plan, start the helper in a terminal in the project folder and leave it running:
+        </p>
+        <code className="self-start rounded bg-raised px-2 py-1">npm run chatgpt</code>
+        <p className="m-0 text-[12px] text-muted">It signs you in through OpenAI and keeps the tokens in a file on this computer, not in the browser. This panel connects as soon as it’s running.</p>
+      </div>
+    );
+  if (status.refused)
+    return (
+      <div className={box}>
+        <p className="m-0 text-soft">{`The helper is running but refuses this page's address (${location.origin}). Restart it with the latest version (Ctrl+C, then npm run chatgpt), or add the address with CHATGPT_BRIDGE_ORIGINS.`}</p>
+      </div>
+    );
+  if (!status.signedIn)
+    return (
+      <div className={box}>
+        <p className="m-0 text-soft">The helper is running. Sign in with your ChatGPT account to let the deck chat use your plan.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            onClick={async () => {
+              setError(undefined);
+              try {
+                setLink(await startSignIn());
+              } catch (e) {
+                setError(chatgptErrorMessage(e));
+              }
+            }}
+          >
+            Sign in with ChatGPT
+          </Button>
+        </div>
+        {link && (
+          <p className="m-0 text-[12px] text-muted">
+            A browser tab should have opened. If not,{' '}
+            <a href={link} target="_blank" rel="noopener noreferrer" className="text-bone underline underline-offset-2">
+              open the sign-in page
+            </a>
+            . This panel updates when you’re done.
+          </p>
+        )}
+        {error && <p className="m-0 text-[13px] text-minus">{error}</p>}
+      </div>
+    );
+  return (
+    <div className={box}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-soft">{`Signed in to ChatGPT${status.email ? ` as ${status.email}` : ''}.`}</span>
+        <Button
+          variant="ghost"
+          className="min-h-9 px-3 text-[13px]"
+          onClick={async () => {
+            await signOut().catch(() => undefined);
+            setStatus(await bridgeStatus());
+          }}
+        >
+          Sign out
+        </Button>
+      </div>
+      {!status.planUsage && <p className="m-0 text-[13px] text-minus">ChatGPT didn’t grant plan usage to this app. Sign out and sign in again, and allow it.</p>}
+      {models.length > 0 && (
+        <label className="block">
+          <span className="mb-1.5 block text-[13px] text-muted">Model</span>
+          <select className={fieldClass} value={model} onChange={(e) => onModel(e.target.value)}>
+            {models.map((m) => (
+              <option key={m.slug} value={m.slug}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <p className="m-0 text-[12px] text-muted">Uses your plan’s limits (shared with ChatGPT itself), not pay-per-use. Web search is off for ChatGPT.</p>
+      {error && <p className="m-0 text-[13px] text-minus">{error}</p>}
     </div>
   );
 }
@@ -152,11 +317,23 @@ function Handoff({ meta, main, side }: { meta: DeckMeta; main: ResolvedEntry[]; 
   );
 }
 
-export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: ResolvedEntry[]; side: ResolvedEntry[]; owned?: Map<string, number> }) {
+export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Deck; main: ResolvedEntry[]; side: ResolvedEntry[]; owned?: Map<string, number>; open: boolean; onClose: () => void }) {
   const editor = useEditor();
   const chat = useDeckChat(deck.id);
   const [settings, setSettings] = useState(loadSettings);
   const [editingSettings, setEditingSettings] = useState(false);
+  const [provider, setProviderState] = useState<Provider>(() => (readLocal(PROVIDER_STORAGE) === 'chatgpt' ? 'chatgpt' : 'claude'));
+  const [gptModel, setGptModelState] = useState(() => readLocal(CHATGPT_MODEL_STORAGE) ?? '');
+  const [gptReady, setGptReady] = useState(false);
+  const setProvider = (p: Provider) => {
+    setProviderState(p);
+    writeLocal(PROVIDER_STORAGE, p);
+    setError(undefined);
+  };
+  const setGptModel = (m: string) => {
+    setGptModelState(m);
+    writeLocal(CHATGPT_MODEL_STORAGE, m);
+  };
   const [web, setWeb] = useState(() => {
     try {
       return localStorage.getItem(WEB_STORAGE) === '1';
@@ -188,6 +365,20 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
   }, [items.length, partial, tool]);
   useEffect(() => () => abort.current?.abort(), []);
 
+  // Opening jumps to the latest message and puts the cursor in the box; Escape closes.
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    inputRef.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('dialog[open]')) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   const env: ToolEnv = {
     format: deck.format,
     lists: () => clean(listsRef.current),
@@ -199,7 +390,11 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
   const send = async (text: string) => {
     const question = text.trim();
     if (!question || running || chat === undefined) return;
-    if (!settings.apiKey) {
+    if (provider === 'claude' && !settings.apiKey) {
+      setEditingSettings(true);
+      return;
+    }
+    if (provider === 'chatgpt' && !gptReady) {
       setEditingSettings(true);
       return;
     }
@@ -214,28 +409,24 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
     let latest: Msg[] = chat?.messages ?? [];
     let spent = 0;
     setLive(latest);
+    const callbacks = {
+      onMessages: (m: Msg[]) => {
+        latest = m;
+        setLive(m);
+      },
+      onPartial: setPartial,
+      onTool: setTool,
+      onUsage: (u: { cost: number }) => (spent = u.cost),
+    };
     try {
-      const r = await runTurn({
-        settings,
-        webSearch: web,
-        history: latest,
-        userContent,
-        env,
-        signal: ctrl.signal,
-        callbacks: {
-          onMessages: (m) => {
-            latest = m;
-            setLive(m);
-          },
-          onPartial: setPartial,
-          onTool: setTool,
-          onUsage: (u) => (spent = u.cost),
-        },
-      });
+      const r =
+        provider === 'chatgpt'
+          ? await runTurnChatGPT({ model: gptModel, history: latest, userContent, env, signal: ctrl.signal, callbacks })
+          : await runTurn({ settings, webSearch: web, history: latest, userContent, env, signal: ctrl.signal, callbacks });
       latest = r.messages;
       if (r.problem) setError(r.problem);
     } catch (e) {
-      setError(errorMessage(e));
+      setError(provider === 'chatgpt' ? chatgptErrorMessage(e) : errorMessage(e));
     } finally {
       const before = chat?.messages ?? [];
       const settled = settle(latest);
@@ -272,23 +463,29 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
   };
 
   const clear = async () => {
-    if (!confirm('Clear this conversation? Claude will start fresh next time.')) return;
+    if (!confirm('Clear this conversation? The chat will start fresh next time.')) return;
     await clearDeckChat(deck.id);
     setError(undefined);
   };
 
   const model = MODELS.find((m) => m.id === settings.model)!;
-  const hasKey = !!settings.apiKey;
+  // Ready to chat with the chosen provider.
+  const hasKey = provider === 'claude' ? !!settings.apiKey : gptReady;
+  const name = provider === 'claude' ? 'Claude' : 'ChatGPT';
 
   return (
-    <Panel
-      title="Discuss with Claude"
-      className="w-full"
-      action={
-        <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted">
+    <aside
+      id="deck-chat"
+      aria-label="Discuss the deck"
+      inert={!open}
+      className={`fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-line bg-panel pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] shadow-[-16px_0_48px_rgba(0,0,0,0.5)] transition-transform duration-300 ease-out sm:w-[440px] ${open ? 'translate-x-0' : 'pointer-events-none translate-x-full'}`}
+    >
+      <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
+        <h2 className="m-0 font-display text-[19px] font-semibold">Discuss the deck</h2>
+        <div className="flex flex-wrap items-center justify-end gap-1 text-[13px] text-muted">
           {hasKey && (
             <button type="button" className="cursor-pointer rounded-full border-0 bg-transparent px-2 py-1 text-[13px] text-soft hover:bg-raised" onClick={() => setEditingSettings((v) => !v)}>
-              {`${model.label.replace('Claude ', '')} · ${settings.effort}`}
+              {provider === 'claude' ? `${model.label.replace('Claude ', '')} · ${settings.effort}` : `ChatGPT · ${gptModel}`}
             </button>
           )}
           {!!chat?.cost && <span title="API cost of this conversation so far">{`$${chat.cost.toFixed(2)}`}</span>}
@@ -297,11 +494,15 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
               Clear
             </Button>
           )}
+          <button type="button" aria-label="Close the chat" title="Close (Esc)" className="grid size-9 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-soft hover:bg-raised" onClick={onClose}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
         </div>
-      }
-    >
-      <div className="flex flex-col gap-4">
-        {(editingSettings || !hasKey) && (
+      </header>
+      <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4" aria-live="polite">
+        {(editingSettings || !hasKey) && !running && <ProviderPicker value={provider} onChange={setProvider} />}
+        {provider === 'chatgpt' && (editingSettings || !hasKey) && <ChatGPTSetup model={gptModel} onModel={setGptModel} onReady={setGptReady} />}
+        {provider === 'claude' && (editingSettings || !hasKey) && (
           <Settings
             value={settings}
             onCancel={hasKey ? () => setEditingSettings(false) : undefined}
@@ -314,7 +515,7 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
         )}
 
         {(items.length > 0 || running) && (
-          <div ref={scroller} className="flex max-h-[560px] flex-col gap-3 overflow-y-auto pr-1" aria-live="polite">
+          <div className="flex flex-col gap-3">
             {items.map((it, i) => {
               if (it.kind === 'user')
                 return (
@@ -358,7 +559,7 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
 
         {items.length === 0 && !running && hasKey && (
           <div className="flex flex-col gap-2">
-            <p className="m-0 text-[15px] text-soft">Ask about the deck. Claude sees the list, your notes and these stats, can search for cards and test changes, and suggests swaps you can apply.</p>
+            <p className="m-0 text-[15px] text-soft">{`Ask about the deck. ${name} sees the list, your notes and these stats, can search for cards and test changes, and suggests swaps you can apply.`}</p>
             <div className="flex flex-wrap gap-1.5">
               {STARTERS.map((s) => (
                 <button key={s} type="button" className={chip(false)} onClick={() => void send(s)}>
@@ -375,11 +576,18 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
           </p>
         )}
 
-        {hasKey && (
+        <div className="mt-auto">
+          <Handoff meta={meta} main={main} side={side} />
+        </div>
+      </div>
+
+      {hasKey && (
+        <div className="border-t border-line px-4 py-3">
           <form onSubmit={submit} className="flex flex-col gap-2">
             <div className="flex items-end gap-2">
               <textarea
-                className={`${fieldClass} min-h-11 resize-y`}
+                ref={inputRef}
+                className={`${fieldClass} max-h-48 min-h-11 resize-y`}
                 rows={2}
                 placeholder="Ask about this deck…"
                 value={input}
@@ -402,6 +610,7 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
                 </Button>
               )}
             </div>
+            {provider === 'claude' && (
             <label className="flex cursor-pointer items-center gap-2 self-start text-[13px] text-soft">
               <input
                 type="checkbox"
@@ -418,11 +627,10 @@ export function DeckChat({ deck, main, side, owned }: { deck: Deck; main: Resolv
               />
               Let Claude search the web (current metagame; about $0.01 per search)
             </label>
+            )}
           </form>
-        )}
-
-        <Handoff meta={meta} main={main} side={side} />
-      </div>
-    </Panel>
+        </div>
+      )}
+    </aside>
   );
 }
