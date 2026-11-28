@@ -1,0 +1,235 @@
+// Keeps the local IndexedDB copy and the signed-in user's Firestore data in step.
+//
+// The app keeps reading and writing IndexedDB (so it stays fast and works
+// offline); this module mirrors those writes up and applies remote changes
+// down. Conflicts resolve per deck and per card: the newer `updatedAt` wins.
+// Deletions are kept as tombstones so another device can't bring them back.
+//
+// Firestore layout, all under users/{uid}:
+//   decks/{deckId}        one document per deck, or { id, deleted, updatedAt }
+//   collection/shard-{n}  { cards: { [cardKey]: { name, quantity, updatedAt } } }
+//                         16 shards, so opening the app costs 16 reads rather
+//                         than one per owned card; quantity 0 means removed.
+import { useSyncExternalStore } from 'react';
+import { collection, doc, onSnapshot, setDoc, writeBatch, type DocumentChange, type Firestore, type QuerySnapshot } from 'firebase/firestore';
+import { db, type Deck, type OwnedCard } from './db';
+import { cloud } from './firebase';
+
+// --- Status ----------------------------------------------------------------
+
+export type SyncState = 'off' | 'connecting' | 'synced' | 'uploading' | 'offline' | 'error';
+export interface SyncStatus {
+  state: SyncState;
+  error?: string;
+}
+
+let status: SyncStatus = { state: 'off' };
+const listeners = new Set<() => void>();
+function setStatus(next: SyncStatus) {
+  if (next.state === status.state && next.error === status.error) return;
+  status = next;
+  listeners.forEach((l) => l());
+}
+export const useSyncStatus = () =>
+  useSyncExternalStore(
+    (l) => (listeners.add(l), () => listeners.delete(l)),
+    () => status,
+  );
+
+// --- Session ---------------------------------------------------------------
+
+interface Session {
+  uid: string;
+  fs: Firestore;
+  stop: () => void;
+}
+let session: Session | undefined;
+
+type DeckDoc = Deck | { id: string; deleted: true; updatedAt: number };
+interface OwnedDoc {
+  name: string;
+  quantity: number;
+  updatedAt: number;
+}
+interface Shard {
+  cards?: Record<string, OwnedDoc>;
+}
+
+const SHARDS = 16;
+const shardOf = (key: string) => {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
+  return `shard-${(h >>> 0) % SHARDS}`;
+};
+
+const decksCol = (s: Session) => collection(s.fs, 'users', s.uid, 'decks');
+const shardsCol = (s: Session) => collection(s.fs, 'users', s.uid, 'collection');
+
+function fail(e: unknown) {
+  console.error('[sync]', e);
+  setStatus({ state: 'error', error: e instanceof Error ? e.message : String(e) });
+}
+
+// Remote changes are applied one batch at a time, in arrival order.
+let applying: Promise<unknown> = Promise.resolve();
+const enqueue = (job: () => Promise<void>) => (applying = applying.then(job).catch(fail));
+
+export function startSync(uid: string) {
+  if (session?.uid === uid) return;
+  stopSync();
+  const services = cloud();
+  if (!services) return;
+  const s: Session = { uid, fs: services.fs, stop: () => {} };
+  session = s;
+  setStatus({ state: 'connecting' });
+
+  const meta = { decks: { fromCache: true, pending: false }, cards: { fromCache: true, pending: false } };
+  const updateStatus = () => {
+    if (status.state === 'error') return;
+    const m = [meta.decks, meta.cards];
+    if (m.some((x) => x.pending)) setStatus({ state: 'uploading' });
+    else if (m.some((x) => x.fromCache)) setStatus({ state: navigator.onLine ? 'connecting' : 'offline' });
+    else setStatus({ state: 'synced' });
+  };
+  const track = (which: keyof typeof meta, snap: QuerySnapshot) => {
+    meta[which] = { fromCache: snap.metadata.fromCache, pending: snap.metadata.hasPendingWrites };
+    updateStatus();
+  };
+
+  let firstDecks = true;
+  const stopDecks = onSnapshot(
+    decksCol(s),
+    { includeMetadataChanges: true },
+    (snap) => {
+      track('decks', snap);
+      const changes = snap.docChanges();
+      const all = firstDecks ? new Set(snap.docs.map((d) => d.id)) : undefined;
+      firstDecks = false;
+      if (changes.length || all) enqueue(() => applyDecks(changes, all));
+    },
+    fail,
+  );
+
+  let firstCards = true;
+  const stopCards = onSnapshot(
+    shardsCol(s),
+    { includeMetadataChanges: true },
+    (snap) => {
+      track('cards', snap);
+      const changes = snap.docChanges();
+      const all = firstCards ? new Set(snap.docs.flatMap((d) => Object.keys((d.data() as Shard).cards ?? {}))) : undefined;
+      firstCards = false;
+      if (changes.length || all) enqueue(() => applyCards(changes, all));
+    },
+    fail,
+  );
+
+  const onNetwork = () => updateStatus();
+  window.addEventListener('online', onNetwork);
+  window.addEventListener('offline', onNetwork);
+  s.stop = () => {
+    stopDecks();
+    stopCards();
+    window.removeEventListener('online', onNetwork);
+    window.removeEventListener('offline', onNetwork);
+  };
+}
+
+export function stopSync() {
+  session?.stop();
+  session = undefined;
+  setStatus({ state: 'off' });
+}
+
+// --- Applying remote changes ----------------------------------------------
+
+/** `allRemote` is given on the first snapshot: local decks not in it are uploaded. */
+async function applyDecks(changes: DocumentChange[], allRemote?: Set<string>) {
+  const upload: Deck[] = [];
+  await db.transaction('rw', db.decks, async () => {
+    for (const ch of changes) {
+      const id = ch.doc.id;
+      const local = await db.decks.get(id);
+      if (ch.type === 'removed') {
+        // Hard-deleted in the console: follow it.
+        if (local) await db.decks.delete(id);
+        continue;
+      }
+      const remote = ch.doc.data() as DeckDoc;
+      if (local && local.updatedAt > remote.updatedAt) upload.push(local);
+      else if ('deleted' in remote) {
+        if (local) await db.decks.delete(id);
+      } else if (!local || local.updatedAt < remote.updatedAt) await db.decks.put(remote);
+    }
+    if (allRemote) for (const d of await db.decks.toArray()) if (!allRemote.has(d.id)) upload.push(d);
+  });
+  await writeMany(upload.map((d) => (s) => [doc(decksCol(s), d.id), d]));
+}
+
+async function applyCards(changes: DocumentChange[], allRemote?: Set<string>) {
+  const upload: OwnedCard[] = [];
+  await db.transaction('rw', db.collection, async () => {
+    for (const ch of changes) {
+      if (ch.type === 'removed') continue;
+      const cards = (ch.doc.data() as Shard).cards ?? {};
+      const keys = Object.keys(cards);
+      const locals = await db.collection.bulkGet(keys);
+      const puts: OwnedCard[] = [];
+      const deletes: string[] = [];
+      keys.forEach((key, i) => {
+        const remote = cards[key];
+        const local = locals[i];
+        if (local && (local.updatedAt ?? 0) > remote.updatedAt) upload.push(local);
+        else if (remote.quantity <= 0) {
+          if (local) deletes.push(key);
+        } else if (!local || local.quantity !== remote.quantity || local.name !== remote.name) {
+          puts.push({ key, name: remote.name, quantity: remote.quantity, updatedAt: remote.updatedAt });
+        }
+      });
+      if (puts.length) await db.collection.bulkPut(puts);
+      if (deletes.length) await db.collection.bulkDelete(deletes);
+    }
+    if (allRemote) for (const c of await db.collection.toArray()) if (!allRemote.has(c.key)) upload.push(c);
+  });
+  await writeMany(upload.map((c) => (s) => [doc(shardsCol(s), shardOf(c.key)), ownedShard(c.key, c.name, c.quantity, c.updatedAt ?? Date.now())]));
+}
+
+// --- Pushing local changes -------------------------------------------------
+
+const ownedShard = (key: string, name: string, quantity: number, updatedAt: number): Shard => ({
+  cards: { [key]: { name, quantity, updatedAt } },
+});
+
+type Write = (s: Session) => [ReturnType<typeof doc>, object];
+
+/**
+ * Queue writes without waiting for the server: offline, Firestore holds them
+ * (across restarts too) and sends them when it reconnects. Shard writes merge,
+ * so they only touch the cards they name.
+ */
+async function writeMany(writes: Write[]) {
+  const s = session;
+  if (!s || !writes.length) return;
+  for (let i = 0; i < writes.length; i += 400) {
+    const batch = writeBatch(s.fs);
+    for (const w of writes.slice(i, i + 400)) {
+      const [ref, data] = w(s);
+      batch.set(ref, data, { merge: ref.parent.id === 'collection' });
+    }
+    batch.commit().catch(fail);
+  }
+}
+
+export function pushDeck(deck: Deck) {
+  const s = session;
+  if (s) setDoc(doc(decksCol(s), deck.id), deck).catch(fail);
+}
+
+export function pushDeckDeleted(id: string, updatedAt: number) {
+  const s = session;
+  if (s) setDoc(doc(decksCol(s), id), { id, deleted: true, updatedAt }).catch(fail);
+}
+
+export function pushOwned(rows: Pick<OwnedCard, 'key' | 'name' | 'quantity'>[], updatedAt: number) {
+  writeMany(rows.map((r) => (s) => [doc(shardsCol(s), shardOf(r.key)), ownedShard(r.key, r.name, r.quantity, updatedAt)]));
+}

@@ -55,6 +55,8 @@ export interface OwnedCard {
   key: string;
   name: string;
   quantity: number;
+  /** Last change, for cloud sync. Missing on rows saved before sync existed. */
+  updatedAt?: number;
 }
 
 class OrganizerDB extends Dexie {
