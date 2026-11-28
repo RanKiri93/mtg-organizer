@@ -5,6 +5,7 @@ import { diffDeck, withoutEmpty } from '../lib/deckDiff';
 import { CARD_VERSION, cardKey, fetchCardsByName, type Card } from '../lib/scryfall';
 import type { DeckEntry } from '../lib/parseDeck';
 import type { ResolvedEntry } from '../lib/stats';
+import { pushDeck, pushDeckDeleted, pushOwned } from './sync';
 
 const CARD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -27,11 +28,18 @@ export async function createDeck(input: NewDeck): Promise<string> {
     ...input,
   };
   await db.decks.add(deck);
+  pushDeck(deck);
   return deck.id;
 }
 
 export async function updateDeck(id: string, changes: Partial<Omit<Deck, 'id' | 'createdAt'>>) {
   await db.decks.update(id, { ...changes, updatedAt: Date.now() });
+  await pushStoredDeck(id);
+}
+
+async function pushStoredDeck(id: string) {
+  const deck = await db.decks.get(id);
+  if (deck) pushDeck(deck);
 }
 
 /**
@@ -45,7 +53,7 @@ export async function saveDeckList(
   extra: Partial<Deck> = {},
   meta: Pick<DeckRevision, 'swaps' | 'stats'> = {},
 ): Promise<boolean> {
-  return db.transaction('rw', db.decks, async () => {
+  const changed = await db.transaction('rw', db.decks, async () => {
     const deck = await db.decks.get(id);
     if (!deck) throw new Error('Deck not found');
     const next = { main: withoutEmpty(lists.main), side: withoutEmpty(lists.side) };
@@ -59,9 +67,14 @@ export async function saveDeckList(
     });
     return changes.length > 0;
   });
+  await pushStoredDeck(id);
+  return changed;
 }
 
-export const deleteDeck = (id: string) => db.decks.delete(id);
+export async function deleteDeck(id: string) {
+  await db.decks.delete(id);
+  pushDeckDeleted(id, Date.now());
+}
 
 export const useDecks = () => useLiveQuery(() => db.decks.orderBy('updatedAt').reverse().toArray());
 
@@ -138,18 +151,25 @@ export const useCard = (name: string | undefined) =>
 
 export async function setOwned(name: string, quantity: number) {
   const key = cardKey(name);
+  const updatedAt = Date.now();
   if (quantity <= 0) await db.collection.delete(key);
-  else await db.collection.put({ key, name, quantity });
+  else await db.collection.put({ key, name, quantity, updatedAt });
+  pushOwned([{ key, name, quantity: Math.max(0, quantity) }], updatedAt);
 }
 
 export async function addToCollection(entries: DeckEntry[]) {
-  await db.transaction('rw', db.collection, async () => {
+  const updatedAt = Date.now();
+  const rows = await db.transaction('rw', db.collection, async () => {
+    const totals = new Map<string, OwnedCard>();
     for (const e of entries) {
       const key = cardKey(e.name);
-      const existing = await db.collection.get(key);
-      await db.collection.put({ key, name: e.name, quantity: (existing?.quantity ?? 0) + e.quantity });
+      const existing = totals.get(key) ?? (await db.collection.get(key));
+      totals.set(key, { key, name: e.name, quantity: (existing?.quantity ?? 0) + e.quantity, updatedAt });
     }
+    await db.collection.bulkPut([...totals.values()]);
+    return [...totals.values()];
   });
+  pushOwned(rows, updatedAt);
 }
 
 export const useCollection = () => useLiveQuery(() => db.collection.orderBy('key').toArray());

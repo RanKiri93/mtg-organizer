@@ -6,6 +6,13 @@ dist
 tsconfig.tsbuildinfo
 .env
 .env.*
+!.env.example
+!.env.emulators
+.firebase
+firebase-debug.log
+# Android build output (the project itself is committed)
+android/app/release
 .claude/settings.local.json
 # Installed third-party skills (reinstallable, ~14 MB)
 .claude/skills/
+*-debug.log

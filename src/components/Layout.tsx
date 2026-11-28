@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from 'react-router';
+import { AccountButton } from './Account';
 
 const links = [
   { to: '/', label: 'Decks', end: true },
@@ -8,15 +9,16 @@ const links = [
 
 export function Layout() {
   return (
-    <div className="min-h-dvh pb-12">
-      <header className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-4 px-4 py-5 sm:px-6">
-        <NavLink to="/" className="flex items-center gap-2.5 font-display text-xl font-extrabold tracking-tight text-bone no-underline">
+    <div className="min-h-dvh pt-[env(safe-area-inset-top,0px)] pb-[calc(48px+env(safe-area-inset-bottom,0px))]">
+      {/* Phones: logo and account on one row, the nav as a full-width row below. */}
+      <header className="mx-auto flex max-w-[1200px] flex-wrap items-center gap-x-4 gap-y-3 px-4 py-4 sm:px-6 sm:py-5">
+        <NavLink to="/" className="order-1 mr-auto flex items-center gap-2.5 font-display text-xl font-extrabold tracking-tight text-bone no-underline">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
             <path d="M12 2l3 7h7l-5.5 4.5L18.5 21 12 16.5 5.5 21l2-7.5L2 9h7z" />
           </svg>
           Planeswalk
         </NavLink>
-        <nav aria-label="Main" className="flex flex-wrap gap-1">
+        <nav aria-label="Main" className="order-3 flex gap-1 max-sm:w-full max-sm:justify-between sm:order-2">
           {links.map((l) => (
             <NavLink
               key={l.to}
@@ -32,6 +34,9 @@ export function Layout() {
             </NavLink>
           ))}
         </nav>
+        <div className="order-2 sm:order-3">
+          <AccountButton />
+        </div>
       </header>
       <main className="mx-auto max-w-[1200px] px-4 sm:px-6">
         <Outlet />
