@@ -4,6 +4,7 @@ import type { Card } from './scryfall';
 import { cardKey } from './scryfall';
 import { castability, type Castability } from './castability';
 import { landModel, reachableColors } from './lands';
+import { fit, roleBonus, roleReasons, type Needs } from './deckNeeds';
 import { costHalves } from './manaBase';
 import { isLand, type Color, type ResolvedEntry } from './stats';
 
@@ -12,10 +13,13 @@ export interface SuggestOptions {
   maxPrice: number | null;
   /** Spend limit across all copies you'd have to buy; null = no limit. */
   budget: number | null;
-  maxSwaps: number;
+  /** Most swaps to make; null = keep going while each swap still helps. */
+  maxSwaps: number | null;
   /** Copies you own, by cardKey. */
   owned: Record<string, number>;
   ownedOnly: boolean;
+  /** Lands never swapped out. */
+  locked?: string[];
 }
 
 export interface Swap {
@@ -23,6 +27,8 @@ export interface Swap {
   in: string;
   /** Cost of this copy if you don't own a spare. */
   price: number;
+  /** Plain reasons: colors it adds, and how it fits the deck's needs. */
+  reasons: string[];
 }
 
 export interface Package {
@@ -45,11 +51,17 @@ export interface SuggestInput {
   /** Basic lands that may be swapped in (empty when basics aren't allowed). */
   basics: Card[];
   options: SuggestOptions;
+  /** What the deck wants from its lands beyond colors; breaks near-ties. */
+  needs?: Needs;
 }
 
 const CAP = 0.97;
 const SEARCH_ITERATIONS = 200;
 const FINAL_ITERATIONS = 2000;
+/** Fit with the deck's needs is worth at most ~2.5 points of castability: a tiebreaker, never a reason to lose real castability. */
+const SYNERGY_WEIGHT = 0.025;
+const NO_NEEDS: Needs = { list: [], colors: new Set() };
+const COLOR_NAME: Record<Color, string> = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' };
 
 const copiesOf = (entries: ResolvedEntry[]) => new Map(entries.map((e) => [e.name, e.quantity]));
 
@@ -112,11 +124,17 @@ interface Step {
   score: number;
 }
 
-function greedy(start: ResolvedEntry[], ins: Card[], opts: SuggestOptions, focus: Set<string>, weights: Map<string, number>, progress: () => void): Step {
-  let cur: Step = { entries: start, swaps: [], cost: 0, score: score(castability(start, { iterations: SEARCH_ITERATIONS }), focus, weights) };
+/** With no limit set, the search still can't usefully change more lands than the deck has. */
+const landCopies = (entries: ResolvedEntry[]) => entries.reduce((n, e) => n + (e.card && isLand(e.card) ? e.quantity : 0), 0);
+const swapLimit = (opts: SuggestOptions, entries: ResolvedEntry[]) => opts.maxSwaps ?? landCopies(entries);
+
+function greedy(start: ResolvedEntry[], ins: Card[], opts: SuggestOptions, focus: Set<string>, weights: Map<string, number>, needs: Needs, progress: () => void): Step {
+  const total = (es: ResolvedEntry[]) => score(castability(es, { iterations: SEARCH_ITERATIONS }), focus, weights) + SYNERGY_WEIGHT * fit(es, needs);
+  const locked = new Set(opts.locked ?? []);
+  let cur: Step = { entries: start, swaps: [], cost: 0, score: total(start) };
   const bought = new Map<string, number>();
 
-  for (let step = 0; step < opts.maxSwaps; step++) {
+  for (let step = 0; step < swapLimit(opts, start); step++) {
     const results = castability(cur.entries, { iterations: SEARCH_ITERATIONS });
     const deficit = colorDeficit(results, cur.entries);
     const deckLands = cur.entries.filter((e) => e.card && isLand(e.card));
@@ -143,7 +161,12 @@ function greedy(start: ResolvedEntry[], ins: Card[], opts: SuggestOptions, focus
       return opts.budget === null || cur.cost + price <= opts.budget;
     });
     const topIns = [...affordable].sort((a, b) => value(b) - value(a)).slice(0, 10);
-    const topOuts = [...new Set(deckLands.map((e) => e.name))]
+    // A few lands that fit the deck's needs, even if they're not the best color fix.
+    if (needs.list.length) {
+      const fits = affordable.filter((c) => !topIns.includes(c) && roleBonus(landModel(c), needs) > 0);
+      topIns.push(...fits.sort((a, b) => roleBonus(landModel(b), needs) - roleBonus(landModel(a), needs) || value(b) - value(a)).slice(0, EXTRA_INS));
+    }
+    const topOuts = [...new Set(deckLands.filter((e) => !locked.has(e.name)).map((e) => e.name))]
       .map((n) => deckLands.find((e) => e.name === n)!)
       .sort((a, b) => value(a.card!) - value(b.card!))
       .slice(0, 5);
@@ -153,13 +176,13 @@ function greedy(start: ResolvedEntry[], ins: Card[], opts: SuggestOptions, focus
       for (const out of topOuts) {
         if (out.name === inCard.name) continue;
         const next = applySwap(cur.entries, out.name, inCard);
-        const s = score(castability(next, { iterations: SEARCH_ITERATIONS }), focus, weights);
+        const s = total(next);
         progress();
         const spare = (opts.owned[cardKey(inCard.name)] ?? 0) - (copies.get(inCard.name) ?? 0) - (bought.get(inCard.name) ?? 0) > 0;
         const price = spare || inCard.typeLine.includes('Basic') ? 0 : (inCard.priceUsd ?? 0);
         // Ties go to the cheaper card.
         if (!best || s > best.score + 1e-9 || (Math.abs(s - best.score) < 1e-9 && cur.cost + price < best.cost)) {
-          best = { entries: next, swaps: [...cur.swaps, { out: out.name, in: inCard.name, price }], cost: cur.cost + price, score: s };
+          best = { entries: next, swaps: [...cur.swaps, { out: out.name, in: inCard.name, price, reasons: reasonsFor(inCard, out.card!, deficit, models, needs, next) }], cost: cur.cost + price, score: s };
         }
       }
     }
@@ -172,19 +195,36 @@ function greedy(start: ResolvedEntry[], ins: Card[], opts: SuggestOptions, focus
   return cur;
 }
 
-/** Upper bound on simulations (10 lands in × 5 out per step, per run), for a progress bar. */
-export const estimateWork = (opts: SuggestOptions, withBasicsRun: boolean) => opts.maxSwaps * 50 * (withBasicsRun ? 2 : 1);
+const EXTRA_INS = 3;
+
+/** Colors the swap adds where the deck is short, then how it fits the deck's needs. */
+function reasonsFor(inCard: Card, outCard: Card, deficit: Map<Color, number>, models: ReturnType<typeof landModel>[], needs: Needs, after: ResolvedEntry[]): string[] {
+  const inM = landModel(inCard);
+  const outM = landModel(outCard);
+  const had = reachableColors(outM, models);
+  const gets = reachableColors(inM, models);
+  const short = (c: Color) => (deficit.get(c) ?? 0) > 0;
+  const colorReasons = [
+    ...[...gets].filter((c) => !had.has(c) && short(c)).map((c) => `+${COLOR_NAME[c]}`),
+    ...[...had].filter((c) => !gets.has(c) && short(c)).map((c) => `−${COLOR_NAME[c]}`),
+  ];
+  return [...colorReasons, ...roleReasons(inM, outM, needs, after)];
+}
+
+/** Upper bound on simulations (13 lands in × 5 out per step, per run), for a progress bar. */
+export const estimateWork = (opts: SuggestOptions, entries: ResolvedEntry[], withBasicsRun: boolean) => swapLimit(opts, entries) * (10 + EXTRA_INS) * 5 * (withBasicsRun ? 2 : 1);
 
 export function suggest(input: SuggestInput, onProgress?: (done: number) => void): Package[] {
   const { entries, candidates, basics, options } = input;
+  const needs = input.needs ?? NO_NEEDS;
   let done = 0;
   const progress = () => onProgress?.(++done);
 
   const baseline = castability(entries, { iterations: FINAL_ITERATIONS });
   const weights = costWeights(entries);
-  // Focus on spells below the cap; if everything is fine, there's nothing to fix.
+  // Focus on spells below the cap; if everything is castable and the deck has no land needs, there's nothing to fix.
   const focus = new Set(baseline.filter((r) => r.onCurve < CAP).map((r) => `${r.cost}|${r.turn}`));
-  if (!focus.size) return [];
+  if (!focus.size && !needs.list.length) return [];
 
   const runs: { id: string; title: string; blurb: string; ins: Card[] }[] = [{ id: 'best', title: 'Best fix', blurb: 'The biggest improvement within your limits.', ins: [...candidates, ...basics] }];
   if (basics.length) runs.push({ id: 'basics', title: 'Basics only', blurb: 'Only adds basic lands, so it costs nothing.', ins: basics });
@@ -192,15 +232,16 @@ export function suggest(input: SuggestInput, onProgress?: (done: number) => void
   const packages: Package[] = [];
   const finalScore = (es: ResolvedEntry[]) => {
     const after = castability(es, { iterations: FINAL_ITERATIONS });
-    return { after, s: score(after, focus, weights) };
+    return { after, s: score(after, focus, weights), fit: fit(es, needs) };
   };
   const scoreBefore = score(baseline, focus, weights);
+  const totalBefore = scoreBefore + SYNERGY_WEIGHT * fit(entries, needs);
 
   for (const run of runs) {
-    const result = greedy(entries, run.ins, options, focus, weights, progress);
+    const result = greedy(entries, run.ins, options, focus, weights, needs, progress);
     if (!result.swaps.length) continue;
-    const { after, s } = finalScore(result.entries);
-    if (s <= scoreBefore + 0.005) continue;
+    const { after, s, fit: f } = finalScore(result.entries);
+    if (s + SYNERGY_WEIGHT * f <= totalBefore + 0.005) continue;
     packages.push({ id: run.id, title: run.title, blurb: run.blurb, swaps: result.swaps, cost: result.cost, before: baseline, after, scoreBefore, scoreAfter: s });
     // The first step of a multi-swap fix is a useful smaller option on its own.
     if (run.id === 'best' && result.swaps.length > 1) {

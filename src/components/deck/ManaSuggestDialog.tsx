@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { cacheCards, ensureCards } from '../../data/repo';
 import { db } from '../../data/db';
 import { cardKey, searchCards, type Card } from '../../lib/scryfall';
 import { estimateWork, type Package, type SuggestInput } from '../../lib/manaSuggest';
-import type { ResolvedEntry } from '../../lib/stats';
+import { isLand, type ResolvedEntry } from '../../lib/stats';
+import { findNeeds, spellColors, type Need, type NeedId } from '../../lib/deckNeeds';
 import type { WorkerRequest } from '../../lib/suggest.worker';
 import { Button, pct } from '../ui';
 import { useEditor } from './editor';
@@ -52,13 +53,19 @@ function Settings({
   ownedOnly,
   setOwnedOnly,
   hasCollection,
+  needs,
+  offNeeds,
+  setOffNeeds,
+  lands,
+  locked,
+  setLocked,
 }: {
   priceIdx: number;
   setPriceIdx: (n: number) => void;
   budget: string;
   setBudget: (s: string) => void;
-  swaps: number;
-  setSwaps: (n: number) => void;
+  swaps: number | null;
+  setSwaps: (n: number | null) => void;
   basics: boolean;
   setBasics: (b: boolean) => void;
   cats: string[];
@@ -66,7 +73,14 @@ function Settings({
   ownedOnly: boolean;
   setOwnedOnly: (b: boolean) => void;
   hasCollection: boolean;
+  needs: Need[];
+  offNeeds: NeedId[];
+  setOffNeeds: (n: NeedId[]) => void;
+  lands: string[];
+  locked: string[];
+  setLocked: (l: string[]) => void;
 }) {
+  const flip = <T,>(list: T[], x: T) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
   const toggle = (id: string) => setCats(cats.includes(id) ? cats.filter((c) => c !== id) : [...cats, id]);
   return (
     <div className="flex flex-col gap-6">
@@ -96,12 +110,15 @@ function Settings({
         </label>
         <fieldset className="m-0 border-0 p-0">
           <legend className="mb-2 text-[13px] text-muted">Land swaps, at most</legend>
-          <div className="flex gap-1.5">
-            {[1, 2, 3, 4].map((n) => (
+          <div className="flex flex-wrap gap-1.5">
+            {[1, 2, 3, 4, 6, 8].map((n) => (
               <button key={n} type="button" aria-pressed={swaps === n} className={`${chip(swaps === n)} w-11 px-0`} onClick={() => setSwaps(n)}>
                 {n}
               </button>
             ))}
+            <button type="button" aria-pressed={swaps === null} className={chip(swaps === null)} onClick={() => setSwaps(null)} title="Keep swapping while each swap still makes a real difference">
+              No limit
+            </button>
           </div>
         </fieldset>
       </div>
@@ -118,6 +135,39 @@ function Settings({
           ))}
         </div>
       </fieldset>
+      {needs.length > 0 && (
+        <fieldset className="m-0 border-0 p-0">
+          <legend className="mb-2 text-[13px] text-muted">We noticed</legend>
+          <div className="flex flex-col gap-1.5">
+            {needs.map((n) => {
+              const on = !offNeeds.includes(n.id);
+              const names = n.because.length > 3 ? `${n.because.slice(0, 3).join(' · ')} +${n.because.length - 3} more` : n.because.join(' · ');
+              return (
+                <label key={n.id} className="flex cursor-pointer items-start gap-3 text-[15px]">
+                  <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[var(--deck-accent)]" checked={on} onChange={() => setOffNeeds(flip(offNeeds, n.id))} />
+                  <span>
+                    {n.label}
+                    <span className="block text-[13px] text-muted">{`${n.weight} cards: ${names}`}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          <p className="m-0 mt-2 text-[12px] text-muted">These only break ties between equally good color fixes, and add matching lands to the ones considered.</p>
+        </fieldset>
+      )}
+      {lands.length > 0 && (
+        <fieldset className="m-0 border-0 p-0">
+          <legend className="mb-2 text-[13px] text-muted">Never swap out</legend>
+          <div className="flex flex-wrap gap-1.5">
+            {lands.map((name) => (
+              <button key={name} type="button" aria-pressed={locked.includes(name)} className={chip(locked.includes(name))} onClick={() => setLocked(flip(locked, name))}>
+                {name}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+      )}
       <label className={`flex items-center gap-3 text-[15px] ${hasCollection ? '' : 'opacity-50'}`}>
         <input type="checkbox" className="size-5 accent-[var(--deck-accent)]" checked={ownedOnly} disabled={!hasCollection} onChange={(e) => setOwnedOnly(e.target.checked)} />
         <span>
@@ -131,7 +181,7 @@ function Settings({
 
 function Swaps({ pkg }: { pkg: Package }) {
   return (
-    <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+    <ul className="m-0 flex list-none flex-col gap-3 p-0">
       {pkg.swaps.map((s, i) => (
         <li key={i} className="flex flex-wrap items-center gap-2 text-sm">
           <span className="rounded-full bg-minus-bg px-2.5 py-1 text-minus">{`−1 ${s.out}`}</span>
@@ -140,6 +190,7 @@ function Swaps({ pkg }: { pkg: Package }) {
           </span>
           <span className="rounded-full bg-plus-bg px-2.5 py-1 text-plus">{`+1 ${s.in}`}</span>
           <span className="text-[13px] text-muted">{s.price ? `$${s.price.toFixed(2)}` : 'free'}</span>
+          {s.reasons.length > 0 && <span className="basis-full pl-1 text-[13px] text-soft">{s.reasons.join(' · ')}</span>}
         </li>
       ))}
     </ul>
@@ -200,10 +251,16 @@ export function ManaSuggestDialog({ entries, format, colors, owned, open, onClos
   const [openCount, setOpenCount] = useState(0);
   const [priceIdx, setPriceIdx] = useState(2);
   const [budget, setBudget] = useState('');
-  const [swaps, setSwaps] = useState(2);
+  const [swaps, setSwaps] = useState<number | null>(2);
   const [basics, setBasics] = useState(true);
   const [cats, setCats] = useState(DEFAULT_CATEGORIES);
   const [ownedOnly, setOwnedOnly] = useState(false);
+  const needs = useMemo(() => findNeeds(entries), [entries]);
+  const [offNeeds, setOffNeeds] = useState<NeedId[]>([]);
+  const lands = useMemo(() => [...new Set(entries.filter((e) => e.card && isLand(e.card)).map((e) => e.name))].sort(), [entries]);
+  const [locked, setLocked] = useState<string[]>([]);
+  const activeNeeds = needs.filter((n) => !offNeeds.includes(n.id));
+  const needQueries = [...new Set(activeNeeds.flatMap((n) => (n.query ? [n.query] : [])))];
 
   useEffect(() => {
     const d = ref.current;
@@ -229,7 +286,8 @@ export function ManaSuggestDialog({ entries, format, colors, owned, open, onClos
       const ci = colors.join('').toLowerCase() || 'c';
       const chosen = CATEGORIES.filter((c) => cats.includes(c.id));
       const legal = format === 'other' ? '' : ` f:${format}`;
-      const candidates: Card[] = chosen.length ? await searchCards(`t:land -t:basic id<=${ci}${legal} (${chosen.map((c) => c.query).join(' or ')})`) : [];
+      const parts = [...chosen.map((c) => c.query), ...needQueries.map((q) => `(${q})`)];
+      const candidates: Card[] = parts.length ? await searchCards(`t:land -t:basic id<=${ci}${legal} (${parts.join(' or ')})`) : [];
       await cacheCards(candidates);
       const basicNames = basics ? colors.map((c) => BASIC_FOR[c]).filter(Boolean) : [];
       await ensureCards(basicNames);
@@ -244,9 +302,10 @@ export function ManaSuggestDialog({ entries, format, colors, owned, open, onClos
         maxSwaps: swaps,
         owned: Object.fromEntries(owned ?? []),
         ownedOnly,
+        locked: locked.filter((n) => lands.includes(n)),
       };
-      const input: SuggestInput = { entries, candidates, basics: basicCards, options };
-      const total = estimateWork(options, basicCards.length > 0);
+      const input: SuggestInput = { entries, candidates, basics: basicCards, options, needs: { list: activeNeeds, colors: spellColors(entries) } };
+      const total = estimateWork(options, entries, basicCards.length > 0);
       setPhase({ kind: 'running', done: 0, total, step: `Testing swaps with ${candidates.length + basicCards.length} lands…` });
       worker.current?.terminate();
       const w = new Worker(new URL('../../lib/suggest.worker.ts', import.meta.url), { type: 'module' });
@@ -322,7 +381,7 @@ export function ManaSuggestDialog({ entries, format, colors, owned, open, onClos
           {phase.kind === 'form' || phase.kind === 'error' ? (
             <motion.div key="form" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex flex-col gap-6">
               <Settings
-                {...{ priceIdx, setPriceIdx, budget, setBudget, swaps, setSwaps, basics, setBasics, cats, setCats, ownedOnly, setOwnedOnly }}
+                {...{ priceIdx, setPriceIdx, budget, setBudget, swaps, setSwaps, basics, setBasics, cats, setCats, ownedOnly, setOwnedOnly, needs, offNeeds, setOffNeeds, lands, locked, setLocked }}
                 hasCollection={!!owned && owned.size > 0}
               />
               {phase.kind === 'error' && (
@@ -331,7 +390,7 @@ export function ManaSuggestDialog({ entries, format, colors, owned, open, onClos
                 </p>
               )}
               <div className="flex flex-wrap gap-2">
-                <Button onClick={run} disabled={!basics && !cats.length}>
+                <Button onClick={run} disabled={!basics && !cats.length && !needQueries.length}>
                   Find suggestions
                 </Button>
                 <Button variant="ghost" onClick={close}>

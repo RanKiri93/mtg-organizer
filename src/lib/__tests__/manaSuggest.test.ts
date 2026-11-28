@@ -39,4 +39,13 @@ describe('mana base suggestions', () => {
     expect(swaps.length).toBeGreaterThan(0);
     expect(swaps.every((s) => s.price === 0)).toBe(true);
   });
+
+  it('with no swap limit, keeps going past a small cap until swaps stop helping', () => {
+    const capped = suggest({ entries: deck, candidates: [], basics: [island, mountain], options: { ...base, maxSwaps: 1 } });
+    const open = suggest({ entries: deck, candidates: [], basics: [island, mountain], options: { ...base, maxSwaps: null } });
+    const best = open.find((p) => p.id === 'best')!;
+    expect(best.swaps.length).toBeGreaterThan(1);
+    expect(best.swaps.length).toBeLessThanOrEqual(20);
+    expect(best.scoreAfter).toBeGreaterThan(capped.find((p) => p.id === 'best')!.scoreAfter);
+  });
 });
