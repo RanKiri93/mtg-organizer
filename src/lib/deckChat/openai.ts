@@ -1,6 +1,7 @@
-// The deck chat on a ChatGPT plan, through the local helper
-// (scripts/chatgpt-bridge.mjs), which holds the sign-in and forwards requests
-// to OpenAI's Responses API. The conversation is stored in the same shape as
+// The deck chat on OpenAI's models, two ways: with an OpenAI API key, called
+// straight from the app (works on the phone), or on a ChatGPT plan through the
+// local helper (scripts/chatgpt-bridge.mjs), which holds the sign-in and
+// forwards requests to OpenAI's Responses API. The conversation is stored in the same shape as
 // Claude's, so the transcript, proposals and Apply work unchanged, and it is
 // converted to Responses input items on every request (the route keeps no
 // server-side state: store is false and the whole history is resent).
@@ -13,6 +14,46 @@ type Block = Anthropic.Beta.BetaContentBlockParam;
 
 export const BRIDGE_URL = 'http://127.0.0.1:1455';
 const HEADERS = { 'X-Planeswalk': '1' };
+const OPENAI_API = 'https://api.openai.com/v1';
+
+/** Where requests go: the ChatGPT-plan helper, or OpenAI's API with the player's key. */
+export type Route = { kind: 'plan' } | { kind: 'key'; apiKey: string };
+
+// --- OpenAI API key, saved in this browser only ---------------------------------
+
+const OPENAI_KEY_STORAGE = 'openai-api-key';
+const OPENAI_MODEL_STORAGE = 'openai-model';
+
+export function loadOpenAISettings(): { apiKey: string; model: string } {
+  try {
+    return { apiKey: localStorage.getItem(OPENAI_KEY_STORAGE) ?? '', model: localStorage.getItem(OPENAI_MODEL_STORAGE) ?? '' };
+  } catch {
+    return { apiKey: '', model: '' };
+  }
+}
+
+export function saveOpenAISettings(s: { apiKey: string; model: string }) {
+  try {
+    localStorage.setItem(OPENAI_KEY_STORAGE, s.apiKey.trim());
+    localStorage.setItem(OPENAI_MODEL_STORAGE, s.model);
+  } catch {
+    /* storage blocked */
+  }
+}
+
+/** Chat models from the account's model list, newest first; audio, image, embedding and other special models are left out. */
+export function chatModels(ids: string[]): string[] {
+  const skip = /audio|realtime|tts|transcribe|image|embedding|moderation|search|whisper|dall|davinci|babbage|instruct|codex|computer|deep-research|-mini-tts/;
+  return ids.filter((id) => /^(gpt-|o\d|chatgpt-)/.test(id) && !skip.test(id)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+}
+
+/** Checks the key by listing its models. */
+export async function listKeyModels(apiKey: string): Promise<string[]> {
+  const r = await fetch(`${OPENAI_API}/models`, { headers: { Authorization: `Bearer ${apiKey}` } });
+  if (!r.ok) throw await readError(r);
+  const body = await r.json();
+  return chatModels((body.data ?? []).map((m: { id: string }) => m.id));
+}
 const MAX_STEPS = 10;
 const TOOL_NAMES = new Set(TOOL_DEFS.map((t) => t.name));
 const TOOLS_MODE_STORAGE = 'chatgpt-tools-mode';
@@ -82,6 +123,10 @@ const MESSAGES: Record<string, string> = {
   subscription_sharing_invalid_user: 'ChatGPT no longer accepts this sign-in. Sign out and sign in again.',
   subscription_sharing_route_not_supported: 'OpenAI rejected the request route. The helper may need an update.',
   bridge_not_signed_in: 'Not signed in to ChatGPT. Press "Sign in" first.',
+  invalid_api_key: 'OpenAI rejected the API key. Check it in the settings.',
+  insufficient_quota: 'Your OpenAI account is out of credit or over its spending limit.',
+  rate_limit_exceeded: 'Rate limited by OpenAI. Wait a moment and try again.',
+  model_not_found: "This OpenAI key can't use that model. Pick another in the settings.",
   bridge_origin: "This page isn't allowed to use the ChatGPT helper. See CHATGPT_BRIDGE_ORIGINS in scripts/chatgpt-bridge.mjs.",
 };
 
@@ -98,10 +143,10 @@ async function readError(r: Response): Promise<ChatGPTError> {
   return new ChatGPTError(known ?? `ChatGPT rejected the request: ${detail}`, code, r.status);
 }
 
-export function chatgptErrorMessage(e: unknown): string {
+export function chatgptErrorMessage(e: unknown, route: Route['kind'] = 'plan'): string {
   if ((e as Error)?.name === 'AbortError') return 'Stopped.';
   if (e instanceof ChatGPTError) return e.message;
-  if (e instanceof TypeError) return "Couldn't reach the ChatGPT helper. Is `npm run chatgpt` running on this computer?";
+  if (e instanceof TypeError) return route === 'key' ? "Couldn't reach OpenAI. Check your connection." : "Couldn't reach the ChatGPT helper. Is `npm run chatgpt` running on this computer?";
   return (e as Error)?.message ?? 'Something went wrong.';
 }
 
@@ -264,8 +309,9 @@ export function fromOutput(output: OutputItem[]): { content: Anthropic.Beta.Beta
 
 // --- One turn ------------------------------------------------------------------------
 
-/** Like Claude's runTurn, on a ChatGPT plan. Plan usage has no per-request price, so cost stays 0. */
+/** Like Claude's runTurn, on OpenAI. Cost isn't tracked here: plan usage has no per-request price, and API-key spending shows in the OpenAI dashboard. */
 export async function runTurnChatGPT(opts: {
+  route: Route;
   model: string;
   history: Msg[];
   userContent: Anthropic.Beta.BetaContentBlockParam[];
@@ -277,15 +323,19 @@ export async function runTurnChatGPT(opts: {
   const messages: Msg[] = [...opts.history, { role: 'user', content: opts.userContent }];
   const usage: TurnUsage = { cost: 0, requests: 0 };
   callbacks.onMessages(messages);
-  let mode = loadMode();
+  const { route } = opts;
+  // The regular API takes plain function tools; the plan route asks for a namespace.
+  let mode: ToolsMode = route.kind === 'key' ? 'plain' : loadMode();
+  const url = route.kind === 'key' ? `${OPENAI_API}/responses` : `${BRIDGE_URL}/responses`;
+  const headers: Record<string, string> = route.kind === 'key' ? { Authorization: `Bearer ${route.apiKey}` } : { ...HEADERS };
 
   for (let step = 0; step < MAX_STEPS; step++) {
     callbacks.onPartial('');
     let partial = '';
     const request = () =>
-      fetch(`${BRIDGE_URL}/responses`, {
+      fetch(url, {
         method: 'POST',
-        headers: { ...HEADERS, 'Content-Type': 'application/json' },
+        headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: opts.model, instructions: SYSTEM_PROMPT, input: toInput(messages), tools: toolsFor(mode), store: false, stream: true }),
         signal: opts.signal,
       });
@@ -293,7 +343,7 @@ export async function runTurnChatGPT(opts: {
     if (!r.ok) {
       const err = await readError(r);
       // If the route won't take namespaced tools, try plain functions once and remember.
-      if (mode === 'namespace' && r.status === 400 && /namespace|tools/i.test(`${err.code} ${err.message}`)) {
+      if (route.kind === 'plan' && mode === 'namespace' && r.status === 400 && /namespace|tools/i.test(`${err.code} ${err.message}`)) {
         mode = 'plain';
         r = await request();
         if (!r.ok) throw await readError(r);

@@ -10,7 +10,7 @@ import { clearDeckChat, resolveCards, saveDeckChat, useDeckChat } from '../../da
 import { MODELS, errorMessage, loadSettings, saveSettings, type ClaudeSettings, type Effort, type ModelId } from '../../lib/claudeShared';
 import { deckSnapshot, deckUpdate, handoffPrompt, type DeckMeta } from '../../lib/deckChat/context';
 import { runTurn, settle } from '../../lib/deckChat/agent';
-import { bridgeStatus, chatgptErrorMessage, listModels, runTurnChatGPT, signOut, startSignIn, type BridgeStatus, type ChatGPTModel } from '../../lib/deckChat/openai';
+import { bridgeStatus, chatgptErrorMessage, listKeyModels, listModels, loadOpenAISettings, runTurnChatGPT, saveOpenAISettings, signOut, startSignIn, type BridgeStatus, type ChatGPTModel } from '../../lib/deckChat/openai';
 import { applyChanges, changeActions, type Proposal, type ToolEnv } from '../../lib/deckChat/tools';
 import { transcript } from '../../lib/deckChat/transcript';
 import { formatChange, withoutEmpty } from '../../lib/deckDiff';
@@ -26,7 +26,9 @@ type Msg = Anthropic.Beta.BetaMessageParam;
 const WEB_STORAGE = 'deck-chat-web-search';
 const PROVIDER_STORAGE = 'deck-chat-provider';
 const CHATGPT_MODEL_STORAGE = 'chatgpt-model';
-type Provider = 'claude' | 'chatgpt';
+/** Claude with an API key, OpenAI with an API key, or a ChatGPT plan through the desktop helper. */
+type Provider = 'claude' | 'openai' | 'chatgpt';
+const PROVIDERS: Provider[] = ['claude', 'openai', 'chatgpt'];
 
 const readLocal = (k: string) => {
   try {
@@ -103,16 +105,89 @@ function Settings({ value, onSave, onCancel }: { value: ClaudeSettings; onSave: 
   );
 }
 
+const PROVIDER_LABELS: Record<Provider, string> = { claude: 'Claude (API key)', openai: 'ChatGPT (API key)', chatgpt: 'ChatGPT (your plan)' };
+
 function ProviderPicker({ value, onChange }: { value: Provider; onChange: (p: Provider) => void }) {
+  // The plan route needs the desktop helper, so the phone doesn't offer it.
+  const offered = PROVIDERS.filter((p) => p !== 'chatgpt' || !Capacitor.isNativePlatform());
   return (
     <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chat with">
       <span className="mr-1 text-[13px] text-muted">Chat with</span>
-      <button type="button" aria-pressed={value === 'claude'} className={chip(value === 'claude')} onClick={() => onChange('claude')}>
-        Claude (API key)
-      </button>
-      <button type="button" aria-pressed={value === 'chatgpt'} className={chip(value === 'chatgpt')} onClick={() => onChange('chatgpt')}>
-        ChatGPT (your plan)
-      </button>
+      {offered.map((p) => (
+        <button key={p} type="button" aria-pressed={value === p} className={chip(value === p)} onClick={() => onChange(p)}>
+          {PROVIDER_LABELS[p]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** OpenAI API key and model. Saving checks the key by loading its model list. */
+function OpenAISettings({ value, onSave, onCancel }: { value: { apiKey: string; model: string }; onSave: (s: { apiKey: string; model: string }) => void; onCancel?: () => void }) {
+  const [key, setKey] = useState(value.apiKey);
+  const [model, setModel] = useState(value.model);
+  const [models, setModels] = useState<string[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const load = async (k: string) => {
+    setChecking(true);
+    setError(undefined);
+    try {
+      const m = await listKeyModels(k);
+      setModels(m);
+      if (!m.length) setError('This key has no chat models available.');
+      return m;
+    } catch (e) {
+      setError(chatgptErrorMessage(e, 'key'));
+      return null;
+    } finally {
+      setChecking(false);
+    }
+  };
+  useEffect(() => {
+    if (value.apiKey) void load(value.apiKey);
+  }, [value.apiKey]);
+
+  return (
+    <div className="flex flex-col gap-4 rounded-xl bg-ink p-4">
+      <label className="block">
+        <span className="mb-1.5 block text-[13px] text-muted">OpenAI API key</span>
+        <input type="password" autoComplete="off" className={fieldClass} placeholder="sk-…" value={key} onChange={(e) => setKey(e.target.value)} />
+        <span className="mt-1.5 block text-[12px] text-muted">Saved only on this device and sent only to OpenAI. Billed to your OpenAI API account, which is separate from a ChatGPT subscription. Use a key with a spending limit.</span>
+      </label>
+      {models.length > 0 && (
+        <label className="block">
+          <span className="mb-1.5 block text-[13px] text-muted">Model</span>
+          <select className={fieldClass} value={models.includes(model) ? model : models[0]} onChange={(e) => setModel(e.target.value)}>
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {error && <p className="m-0 text-[13px] text-minus">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          disabled={!key.trim() || checking}
+          onClick={async () => {
+            const k = key.trim();
+            // A new key: load its models first, then save with a model that exists.
+            const list = models.length && k === value.apiKey ? models : await load(k);
+            if (!list?.length) return;
+            onSave({ apiKey: k, model: list.includes(model) ? model : list[0] });
+          }}
+        >
+          {checking ? 'Checking…' : 'Save'}
+        </Button>
+        {onCancel && (
+          <Button variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
@@ -322,7 +397,11 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
   const chat = useDeckChat(deck.id);
   const [settings, setSettings] = useState(loadSettings);
   const [editingSettings, setEditingSettings] = useState(false);
-  const [provider, setProviderState] = useState<Provider>(() => (readLocal(PROVIDER_STORAGE) === 'chatgpt' ? 'chatgpt' : 'claude'));
+  const [provider, setProviderState] = useState<Provider>(() => {
+    const p = readLocal(PROVIDER_STORAGE) as Provider;
+    return PROVIDERS.includes(p) && !(p === 'chatgpt' && Capacitor.isNativePlatform()) ? p : 'claude';
+  });
+  const [openai, setOpenai] = useState(loadOpenAISettings);
   const [gptModel, setGptModelState] = useState(() => readLocal(CHATGPT_MODEL_STORAGE) ?? '');
   const [gptReady, setGptReady] = useState(false);
   const setProvider = (p: Provider) => {
@@ -394,7 +473,7 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
       setEditingSettings(true);
       return;
     }
-    if (provider === 'chatgpt' && !gptReady) {
+    if ((provider === 'chatgpt' && !gptReady) || (provider === 'openai' && !(openai.apiKey && openai.model))) {
       setEditingSettings(true);
       return;
     }
@@ -421,12 +500,14 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
     try {
       const r =
         provider === 'chatgpt'
-          ? await runTurnChatGPT({ model: gptModel, history: latest, userContent, env, signal: ctrl.signal, callbacks })
+          ? await runTurnChatGPT({ route: { kind: 'plan' }, model: gptModel, history: latest, userContent, env, signal: ctrl.signal, callbacks })
+          : provider === 'openai'
+          ? await runTurnChatGPT({ route: { kind: 'key', apiKey: openai.apiKey }, model: openai.model, history: latest, userContent, env, signal: ctrl.signal, callbacks })
           : await runTurn({ settings, webSearch: web, history: latest, userContent, env, signal: ctrl.signal, callbacks });
       latest = r.messages;
       if (r.problem) setError(r.problem);
     } catch (e) {
-      setError(provider === 'chatgpt' ? chatgptErrorMessage(e) : errorMessage(e));
+      setError(provider === 'claude' ? errorMessage(e) : chatgptErrorMessage(e, provider === 'openai' ? 'key' : 'plan'));
     } finally {
       const before = chat?.messages ?? [];
       const settled = settle(latest);
@@ -470,7 +551,7 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
 
   const model = MODELS.find((m) => m.id === settings.model)!;
   // Ready to chat with the chosen provider.
-  const hasKey = provider === 'claude' ? !!settings.apiKey : gptReady;
+  const hasKey = provider === 'claude' ? !!settings.apiKey : provider === 'openai' ? !!(openai.apiKey && openai.model) : gptReady;
   const name = provider === 'claude' ? 'Claude' : 'ChatGPT';
 
   return (
@@ -485,7 +566,7 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
         <div className="flex flex-wrap items-center justify-end gap-1 text-[13px] text-muted">
           {hasKey && (
             <button type="button" className="cursor-pointer rounded-full border-0 bg-transparent px-2 py-1 text-[13px] text-soft hover:bg-raised" onClick={() => setEditingSettings((v) => !v)}>
-              {provider === 'claude' ? `${model.label.replace('Claude ', '')} · ${settings.effort}` : `ChatGPT · ${gptModel}`}
+              {provider === 'claude' ? `${model.label.replace('Claude ', '')} · ${settings.effort}` : `ChatGPT · ${provider === 'openai' ? openai.model : gptModel}`}
             </button>
           )}
           {!!chat?.cost && <span title="API cost of this conversation so far">{`$${chat.cost.toFixed(2)}`}</span>}
@@ -502,6 +583,17 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
       <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4" aria-live="polite">
         {(editingSettings || !hasKey) && !running && <ProviderPicker value={provider} onChange={setProvider} />}
         {provider === 'chatgpt' && (editingSettings || !hasKey) && <ChatGPTSetup model={gptModel} onModel={setGptModel} onReady={setGptReady} />}
+        {provider === 'openai' && (editingSettings || !hasKey) && (
+          <OpenAISettings
+            value={openai}
+            onCancel={hasKey ? () => setEditingSettings(false) : undefined}
+            onSave={(s) => {
+              saveOpenAISettings(s);
+              setOpenai(s);
+              setEditingSettings(false);
+            }}
+          />
+        )}
         {provider === 'claude' && (editingSettings || !hasKey) && (
           <Settings
             value={settings}

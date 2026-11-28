@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { bareName, fromOutput, readStream, runTurnChatGPT, toInput, toolsFor } from '../deckChat/openai';
+import { bareName, chatModels, fromOutput, readStream, runTurnChatGPT, toInput, toolsFor } from '../deckChat/openai';
 
 const sse = (events: unknown[]) => {
   const text = events.map((e) => `event: x\ndata: ${JSON.stringify(e)}\n\n`).join('');
@@ -82,6 +82,7 @@ describe('runTurnChatGPT', () => {
     );
     const search = vi.fn(async () => []);
     const r = await runTurnChatGPT({
+      route: { kind: 'plan' },
       model: 'gpt-test',
       history: [],
       userContent: [{ type: 'text', text: 'Goblins?' }],
@@ -103,6 +104,7 @@ describe('runTurnChatGPT', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { code: 'subscription_sharing_usage_limit_exceeded' } }), { status: 429 })));
     await expect(
       runTurnChatGPT({
+      route: { kind: 'plan' },
         model: 'm',
         history: [],
         userContent: [{ type: 'text', text: 'hi' }],
@@ -110,5 +112,39 @@ describe('runTurnChatGPT', () => {
         callbacks: { onMessages: vi.fn(), onPartial: vi.fn(), onTool: vi.fn() },
       }),
     ).rejects.toThrow(/usage limit/);
+  });
+});
+
+describe('ChatGPT with an API key', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps chat models and drops special ones, newest first', () => {
+    expect(chatModels(['gpt-5', 'gpt-6.1', 'gpt-4o-audio-preview', 'text-embedding-3-large', 'dall-e-3', 'gpt-6.1-mini', 'o4-mini', 'gpt-image-1', 'tts-1'])).toEqual(['o4-mini', 'gpt-6.1-mini', 'gpt-6.1', 'gpt-5']);
+  });
+
+  it('calls OpenAI directly with the key and plain function tools', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: RequestInit) => {
+        calls.push({ url, init });
+        return new Response(sse([{ type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] } }]));
+      }),
+    );
+    const r = await runTurnChatGPT({
+      route: { kind: 'key', apiKey: 'sk-test' },
+      model: 'gpt-x',
+      history: [],
+      userContent: [{ type: 'text', text: 'hi' }],
+      env: { format: 'modern', lists: () => ({ main: [], side: [] }), resolve: async () => new Map(), search: async () => [] },
+      callbacks: { onMessages: vi.fn(), onPartial: vi.fn(), onTool: vi.fn() },
+    });
+    expect(r.problem).toBeUndefined();
+    expect(calls[0].url).toBe('https://api.openai.com/v1/responses');
+    const h = calls[0].init.headers as Record<string, string>;
+    expect(h.Authorization).toBe('Bearer sk-test');
+    expect(h['X-Planeswalk']).toBeUndefined();
+    const body = JSON.parse(calls[0].init.body as string);
+    expect(body.tools.every((t: { type: string }) => t.type === 'function')).toBe(true);
   });
 });
