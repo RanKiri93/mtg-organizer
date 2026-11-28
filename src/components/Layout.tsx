@@ -5,6 +5,7 @@ import { UpdateBanner } from './UpdateBanner';
 const links = [
   { to: '/', label: 'Decks', end: true },
   { to: '/collection', label: 'Collection' },
+  { to: '/wishlist', label: 'Wish list' },
   { to: '/decks/new', label: 'New deck' },
 ];
 
@@ -26,7 +27,7 @@ export function Layout() {
               to={l.to}
               end={l.end}
               className={({ isActive }) =>
-                `rounded-full px-4 py-2.5 text-[15px] no-underline transition-colors ${
+                `rounded-full px-4 py-2.5 text-[15px] no-underline transition-colors max-sm:px-2.5 max-sm:text-[14px] ${
                   isActive ? 'bg-bone font-semibold text-ink' : 'text-soft hover:bg-panel'
                 }`
               }

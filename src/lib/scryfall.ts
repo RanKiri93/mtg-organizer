@@ -20,6 +20,10 @@ export interface Card {
   image?: string;
   artist?: string;
   priceUsd?: number;
+  /** Cardmarket's price in euros, as Scryfall reports it. */
+  priceEur?: number;
+  /** This printing's page on Cardmarket. */
+  cardmarketUrl?: string;
   legalities: Record<string, string>;
   /** Printed power/toughness/loyalty (strings: "*" and "1+*" exist). Front face for double-faced cards. */
   power?: string;
@@ -31,7 +35,7 @@ export interface Card {
 }
 
 /** Bump when Card gains fields, so cached cards get refetched. */
-export const CARD_VERSION = 2;
+export const CARD_VERSION = 3;
 
 interface ScryfallFace {
   name: string;
@@ -53,7 +57,8 @@ interface ScryfallCard extends ScryfallFace {
   color_identity: string[];
   card_faces?: ScryfallFace[];
   legalities: Record<string, string>;
-  prices: { usd?: string | null };
+  prices: { usd?: string | null; eur?: string | null };
+  purchase_uris?: { cardmarket?: string };
 }
 
 let lastRequest = 0;
@@ -87,6 +92,8 @@ function toCard(c: ScryfallCard): Card {
     image: images?.normal,
     artist: c.artist ?? front?.artist,
     priceUsd: c.prices.usd ? Number(c.prices.usd) : undefined,
+    priceEur: c.prices.eur ? Number(c.prices.eur) : undefined,
+    cardmarketUrl: c.purchase_uris?.cardmarket,
     legalities: c.legalities,
     power: c.power ?? front?.power,
     toughness: c.toughness ?? front?.toughness,

@@ -4,6 +4,7 @@ import { DeckLibrary } from './pages/DeckLibrary';
 import { DeckPage } from './pages/DeckPage';
 import { DeckEditor } from './pages/DeckEditor';
 import { CollectionPage } from './pages/CollectionPage';
+import { WishlistPage } from './pages/WishlistPage';
 import { RegistrationSheet } from './pages/RegistrationSheet';
 import { PlaytestPage } from './pages/PlaytestPage';
 import { VersusPage } from './pages/VersusPage';
@@ -20,6 +21,7 @@ export const router = createBrowserRouter([
       { path: '/decks/:id/playtest', element: <PlaytestPage /> },
       { path: '/decks/:id/vs', element: <VersusPage /> },
       { path: '/collection', element: <CollectionPage /> },
+      { path: '/wishlist', element: <WishlistPage /> },
     ],
   },
 ]);

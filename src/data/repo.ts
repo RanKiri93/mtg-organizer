@@ -1,11 +1,12 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useMemo, useState } from 'react';
-import { db, type Deck, type DeckChat, type DeckRevision, type OwnedCard } from './db';
+import { db, type Deck, type DeckChat, type DeckRevision, type OwnedCard, type WishItem } from './db';
 import { diffDeck, withoutEmpty } from '../lib/deckDiff';
 import { CARD_VERSION, cardKey, fetchCardsByName, type Card } from '../lib/scryfall';
 import type { DeckEntry } from '../lib/parseDeck';
 import type { ResolvedEntry } from '../lib/stats';
-import { pushDeck, pushDeckDeleted, pushOwned } from './sync';
+import { pushDeck, pushDeckDeleted, pushOwned, pushWish } from './sync';
+import { mergeWish, type WishLine } from '../lib/wishlist';
 
 const CARD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -199,4 +200,43 @@ export const useCollection = () => useLiveQuery(() => db.collection.orderBy('key
 export function useOwnedMap(): Map<string, number> | undefined {
   const rows = useCollection();
   return useMemo(() => rows && new Map(rows.map((r: OwnedCard) => [r.key, r.quantity])), [rows]);
+}
+
+// --- Wish list -----------------------------------------------------------------
+
+export const useWishlist = () => useLiveQuery(() => db.wishlist.orderBy('key').toArray());
+
+/** Adds cards a deck change brought in (basics and owned copies already left out by the caller), or, with no deck, cards added by hand. */
+export async function addToWishlist(deckId: string | null, lines: WishLine[]) {
+  if (!lines.length) return;
+  const now = Date.now();
+  const rows = await db.transaction('rw', db.wishlist, async () => {
+    const out: WishItem[] = [];
+    for (const l of lines) {
+      const key = cardKey(l.name);
+      const row = mergeWish(await db.wishlist.get(key), key, deckId, l, now);
+      await db.wishlist.put(row);
+      out.push(row);
+    }
+    return out;
+  });
+  pushWish(rows);
+}
+
+/** Changes how many copies are wanted; 0 removes the entry. */
+export async function setWishQuantity(key: string, quantity: number) {
+  const row = await db.wishlist.get(key);
+  if (!row) return;
+  const next = { ...row, quantity: Math.max(0, quantity), updatedAt: Date.now() };
+  if (next.quantity === 0) await db.wishlist.delete(key);
+  else await db.wishlist.put(next);
+  pushWish([next]);
+}
+
+/** Bought: the copies go into the collection and the entry leaves the list. */
+export async function gotWish(key: string) {
+  const row = await db.wishlist.get(key);
+  if (!row) return;
+  await addToCollection([{ name: row.name, quantity: row.quantity }]);
+  await setWishQuantity(key, 0);
 }

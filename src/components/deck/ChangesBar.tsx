@@ -14,6 +14,15 @@ export interface BuyLine {
   price?: number;
 }
 
+const WISH_STORAGE = 'wishlist-on-save';
+const loadWishPref = () => {
+  try {
+    return localStorage.getItem(WISH_STORAGE) === '1';
+  } catch {
+    return false;
+  }
+};
+
 function Chip({ c }: { c: CardChange }) {
   return (
     <span className={`rounded-full px-2.5 py-1 text-[13px] ${c.delta > 0 ? 'bg-plus-bg text-plus' : 'bg-minus-bg text-minus'}`}>
@@ -81,6 +90,7 @@ export function ChangesBar({
   staleGuides,
   priceDelta,
   toBuy,
+  wishCount,
   onSave,
 }: {
   before: KeyNumbers;
@@ -90,17 +100,23 @@ export function ChangesBar({
   staleGuides: string[];
   priceDelta: number;
   toBuy: BuyLine[];
-  onSave: (note: string) => Promise<void>;
+  /** Cards this change would put on the wish list (no basics, nothing owned). */
+  wishCount: number;
+  onSave: (note: string, addToWishlist: boolean) => Promise<void>;
 }) {
   const editor = useEditor();
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  // Opt-in, and remembered: whoever ticks it once usually wants it every time.
+  const [wish, setWish] = useState(loadWishPref);
+  const wishRef = useRef(wish);
+  wishRef.current = wish && wishCount > 0;
 
   const save = async () => {
     setSaving(true);
     try {
-      await onSave(note);
+      await onSave(note, wishRef.current);
       setNote('');
     } finally {
       setSaving(false);
@@ -196,6 +212,24 @@ export function ChangesBar({
           )}
         </div>
         <div className="flex min-w-0 flex-[1_1_300px] flex-wrap items-center gap-2">
+          {wishCount > 0 && (
+            <label className="flex w-full cursor-pointer items-center gap-2 text-[13px] text-soft">
+              <input
+                type="checkbox"
+                className="accent-[var(--deck-accent)]"
+                checked={wish}
+                onChange={(e) => {
+                  setWish(e.target.checked);
+                  try {
+                    localStorage.setItem(WISH_STORAGE, e.target.checked ? '1' : '0');
+                  } catch {
+                    /* storage blocked */
+                  }
+                }}
+              />
+              {`Add ${wishCount} new card${wishCount === 1 ? '' : 's'} to my wish list`}
+            </label>
+          )}
           <label className="min-w-0 flex-[1_1_180px]">
             <span className="sr-only">Note for this change</span>
             <input

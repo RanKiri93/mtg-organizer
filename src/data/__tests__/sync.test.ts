@@ -135,6 +135,26 @@ describe.skipIf(!host)('cloud sync', () => {
     await until(async () => !(await db.decks.get('deck-from-phone')));
   });
 
+  it('syncs the wish list both ways, with removals', async () => {
+    const remoteWish = async () => {
+      const snap = await getDocs(collection(phone.fs, 'users', me.uid, 'wishlist'));
+      return Object.assign({}, ...snap.docs.map((d) => d.data().cards)) as Record<string, { quantity: number; decks: { deckId: string; quantity: number }[] }>;
+    };
+    await repo.addToWishlist('d1', [{ name: 'Ragavan, Nimble Pilferer', quantity: 2, priceEur: 40 }]);
+    await until(async () => (await remoteWish())['ragavan, nimble pilferer']?.quantity === 2);
+    expect((await remoteWish())['ragavan, nimble pilferer'].decks).toEqual([{ deckId: 'd1', quantity: 2 }]);
+
+    // Added on the phone: arrives here.
+    const shards = await getDocs(collection(phone.fs, 'users', me.uid, 'wishlist'));
+    await setDoc(shards.docs[0].ref, { cards: { 'thoughtseize': { name: 'Thoughtseize', quantity: 1, decks: [], addedAt: 1, updatedAt: Date.now() + 1000 } } }, { merge: true });
+    await until(async () => (await db.wishlist.get('thoughtseize'))?.quantity === 1);
+
+    // Bought here: leaves the list on both sides and lands in the collection.
+    await repo.gotWish('ragavan, nimble pilferer');
+    await until(async () => (await remoteWish())['ragavan, nimble pilferer']?.quantity === 0);
+    expect((await db.collection.get('ragavan, nimble pilferer'))?.quantity).toBe(2);
+  });
+
   it("doesn't let another account read or write your data", async () => {
     const stranger = await client('stranger', `s${Date.now()}@example.com`);
     apps.push(stranger.app);

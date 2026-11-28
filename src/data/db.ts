@@ -61,6 +61,22 @@ export interface OwnedCard {
   updatedAt?: number;
 }
 
+/** A card you mean to buy, with the decks it's for. Synced like the collection. */
+export interface WishItem {
+  /** cardKey(name) */
+  key: string;
+  name: string;
+  /** Copies wanted in all: the sum over `decks`, or set by hand. */
+  quantity: number;
+  /** Which decks wanted it and how many each (deck ids; the deck may since be deleted). */
+  decks: { deckId: string; quantity: number }[];
+  /** Prices when first added, to compare with today's. */
+  addedPriceEur?: number;
+  addedPriceUsd?: number;
+  addedAt: number;
+  updatedAt: number;
+}
+
 /** A conversation with Claude about one deck. Kept on this device only; never synced. */
 export interface DeckChat {
   deckId: string;
@@ -81,6 +97,7 @@ class OrganizerDB extends Dexie {
   cards!: EntityTable<Card, 'key'>;
   collection!: EntityTable<OwnedCard, 'key'>;
   chats!: EntityTable<DeckChat, 'deckId'>;
+  wishlist!: EntityTable<WishItem, 'key'>;
 
   constructor() {
     super('mtg-organizer');
@@ -90,6 +107,7 @@ class OrganizerDB extends Dexie {
       collection: 'key',
     });
     this.version(2).stores({ chats: 'deckId' });
+    this.version(3).stores({ wishlist: 'key' });
   }
 }
 

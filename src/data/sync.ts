@@ -10,9 +10,11 @@
 //   collection/shard-{n}  { cards: { [cardKey]: { name, quantity, updatedAt } } }
 //                         16 shards, so opening the app costs 16 reads rather
 //                         than one per owned card; quantity 0 means removed.
+//   wishlist/shard-{n}    { cards: { [cardKey]: WishItem without key } }, the
+//                         same way; decks is an array so a merge replaces it.
 import { useSyncExternalStore } from 'react';
 import { collection, doc, onSnapshot, setDoc, writeBatch, type DocumentChange, type Firestore, type QuerySnapshot } from 'firebase/firestore';
-import { db, type Deck, type OwnedCard } from './db';
+import { db, type Deck, type OwnedCard, type WishItem } from './db';
 import { cloud } from './firebase';
 
 // --- Status ----------------------------------------------------------------
@@ -64,6 +66,17 @@ const shardOf = (key: string) => {
 
 const decksCol = (s: Session) => collection(s.fs, 'users', s.uid, 'decks');
 const shardsCol = (s: Session) => collection(s.fs, 'users', s.uid, 'collection');
+const wishCol = (s: Session) => collection(s.fs, 'users', s.uid, 'wishlist');
+
+type WishDoc = Omit<WishItem, 'key'>;
+interface WishShard {
+  cards?: Record<string, WishDoc>;
+}
+/** Firestore refuses undefined fields. */
+const wishDoc = (w: WishItem): WishDoc => {
+  const { key: _key, ...rest } = w;
+  return Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)) as WishDoc;
+};
 
 function fail(e: unknown) {
   console.error('[sync]', e);
@@ -83,10 +96,10 @@ export function startSync(uid: string) {
   session = s;
   setStatus({ state: 'connecting' });
 
-  const meta = { decks: { fromCache: true, pending: false }, cards: { fromCache: true, pending: false } };
+  const meta = { decks: { fromCache: true, pending: false }, cards: { fromCache: true, pending: false }, wish: { fromCache: true, pending: false } };
   const updateStatus = () => {
     if (status.state === 'error') return;
-    const m = [meta.decks, meta.cards];
+    const m = [meta.decks, meta.cards, meta.wish];
     if (m.some((x) => x.pending)) setStatus({ state: 'uploading' });
     else if (m.some((x) => x.fromCache)) setStatus({ state: navigator.onLine ? 'connecting' : 'offline' });
     else setStatus({ state: 'synced' });
@@ -124,12 +137,27 @@ export function startSync(uid: string) {
     fail,
   );
 
+  let firstWish = true;
+  const stopWish = onSnapshot(
+    wishCol(s),
+    { includeMetadataChanges: true },
+    (snap) => {
+      track('wish', snap);
+      const changes = snap.docChanges();
+      const all = firstWish ? new Set(snap.docs.flatMap((d) => Object.keys((d.data() as WishShard).cards ?? {}))) : undefined;
+      firstWish = false;
+      if (changes.length || all) enqueue(() => applyWish(changes, all));
+    },
+    fail,
+  );
+
   const onNetwork = () => updateStatus();
   window.addEventListener('online', onNetwork);
   window.addEventListener('offline', onNetwork);
   s.stop = () => {
     stopDecks();
     stopCards();
+    stopWish();
     window.removeEventListener('online', onNetwork);
     window.removeEventListener('offline', onNetwork);
   };
@@ -194,6 +222,32 @@ async function applyCards(changes: DocumentChange[], allRemote?: Set<string>) {
   await writeMany(upload.map((c) => (s) => [doc(shardsCol(s), shardOf(c.key)), ownedShard(c.key, c.name, c.quantity, c.updatedAt ?? Date.now())]));
 }
 
+async function applyWish(changes: DocumentChange[], allRemote?: Set<string>) {
+  const upload: WishItem[] = [];
+  await db.transaction('rw', db.wishlist, async () => {
+    for (const ch of changes) {
+      if (ch.type === 'removed') continue;
+      const cards = (ch.doc.data() as WishShard).cards ?? {};
+      const keys = Object.keys(cards);
+      const locals = await db.wishlist.bulkGet(keys);
+      const puts: WishItem[] = [];
+      const deletes: string[] = [];
+      keys.forEach((key, i) => {
+        const remote = cards[key];
+        const local = locals[i];
+        if (local && local.updatedAt > remote.updatedAt) upload.push(local);
+        else if (remote.quantity <= 0) {
+          if (local) deletes.push(key);
+        } else if (!local || local.updatedAt < remote.updatedAt) puts.push({ ...remote, key });
+      });
+      if (puts.length) await db.wishlist.bulkPut(puts);
+      if (deletes.length) await db.wishlist.bulkDelete(deletes);
+    }
+    if (allRemote) for (const w of await db.wishlist.toArray()) if (!allRemote.has(w.key)) upload.push(w);
+  });
+  await writeMany(upload.map((w) => (s) => [doc(wishCol(s), shardOf(w.key)), { cards: { [w.key]: wishDoc(w) } }]));
+}
+
 // --- Pushing local changes -------------------------------------------------
 
 const ownedShard = (key: string, name: string, quantity: number, updatedAt: number): Shard => ({
@@ -214,7 +268,7 @@ async function writeMany(writes: Write[]) {
     const batch = writeBatch(s.fs);
     for (const w of writes.slice(i, i + 400)) {
       const [ref, data] = w(s);
-      batch.set(ref, data, { merge: ref.parent.id === 'collection' });
+      batch.set(ref, data, { merge: ref.parent.id === 'collection' || ref.parent.id === 'wishlist' });
     }
     batch.commit().catch(fail);
   }
@@ -228,6 +282,11 @@ export function pushDeck(deck: Deck) {
 export function pushDeckDeleted(id: string, updatedAt: number) {
   const s = session;
   if (s) setDoc(doc(decksCol(s), id), { id, deleted: true, updatedAt }).catch(fail);
+}
+
+/** Pushes wish-list entries; a removed entry goes up as a tombstone with quantity 0. */
+export function pushWish(items: WishItem[]) {
+  writeMany(items.map((w) => (s) => [doc(wishCol(s), shardOf(w.key)), { cards: { [w.key]: wishDoc(w) } }]));
 }
 
 export function pushOwned(rows: Pick<OwnedCard, 'key' | 'name' | 'quantity'>[], updatedAt: number) {

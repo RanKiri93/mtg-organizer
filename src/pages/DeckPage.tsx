@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Link, useBlocker, useNavigate, useParams } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
-import { deleteDeck, saveDeckList, updateDeck, useCard, useDeck, useOwnedMap, useResolvedEntries } from '../data/repo';
+import { addToWishlist, deleteDeck, saveDeckList, updateDeck, useCard, useDeck, useOwnedMap, useResolvedEntries } from '../data/repo';
 import { withoutEmpty } from '../lib/deckDiff';
 import { checkDeck, problems } from '../lib/legality';
 import { staleLines } from '../lib/guides';
 import { cardKey } from '../lib/scryfall';
+import { isBasicLand } from '../lib/wishlist';
 import { curveCounts, keyNumbers, type ResolvedEntry } from '../lib/stats';
 import { Button, Chip } from '../components/ui';
 import { CurvePanel, KeyStats } from '../components/deck/DeckStats';
@@ -112,11 +113,17 @@ export function DeckPage() {
   const toBuy: BuyLine[] = [...after]
     .map(([name, n]) => ({ name, quantity: n - Math.max(before.get(name) ?? 0, owned?.get(cardKey(name)) ?? 0), price: prices.get(name) }))
     .filter((b) => b.quantity > 0);
+  // What the wish-list checkbox would add: the cards to buy, minus basic lands.
+  const cardsByName = new Map([...(main.entries ?? []), ...(side.entries ?? [])].map((e) => [e.name, e.card]));
+  const wishLines = toBuy
+    .filter((b) => !isBasicLand(b.name, cardsByName.get(b.name)))
+    .map((b) => ({ name: b.name, quantity: b.quantity, priceEur: cardsByName.get(b.name)?.priceEur, priceUsd: cardsByName.get(b.name)?.priceUsd }));
   const cleanDraft = { main: withoutEmpty(editor.lists.main), side: withoutEmpty(editor.lists.side) };
   const staleGuides = deck.sideboardGuides.filter((g) => !staleLines(g, deck.main, deck.side).length && staleLines(g, cleanDraft.main, cleanDraft.side).length).map((g) => g.opponent);
 
-  const onSave = async (note: string) => {
+  const onSave = async (note: string, wish: boolean) => {
     if (!editor.draft || !liveMain) return;
+    if (wish) await addToWishlist(deck.id, wishLines);
     await saveDeckList(deck.id, editor.draft.lists, note, {}, { swaps: editor.draft.swaps, stats: { ...keyNumbers(liveMain), curve: curveCounts(liveMain) } });
     editor.discard();
   };
@@ -245,6 +252,7 @@ export function DeckPage() {
               staleGuides={staleGuides}
               priceDelta={priceDelta}
               toBuy={toBuy}
+              wishCount={wishLines.reduce((n, l) => n + l.quantity, 0)}
               onSave={onSave}
             />
           )}
