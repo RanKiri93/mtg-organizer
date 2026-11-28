@@ -1,0 +1,162 @@
+// Thin client for the public Scryfall API (https://scryfall.com/docs/api).
+// Scryfall asks for 50–100 ms between requests; we keep to that.
+
+const API = 'https://api.scryfall.com';
+const REQUEST_GAP_MS = 100;
+
+export interface Card {
+  /** Lower-cased card name: our cache key. */
+  key: string;
+  id: string;
+  oracleId: string;
+  name: string;
+  manaCost: string;
+  cmc: number;
+  typeLine: string;
+  oracleText: string;
+  colors: string[];
+  colorIdentity: string[];
+  artCrop?: string;
+  image?: string;
+  artist?: string;
+  priceUsd?: number;
+  legalities: Record<string, string>;
+  /** Printed power/toughness/loyalty (strings: "*" and "1+*" exist). Front face for double-faced cards. */
+  power?: string;
+  toughness?: string;
+  loyalty?: string;
+  /** Shape version of this cached record; older records are refetched. */
+  v?: number;
+  fetchedAt: number;
+}
+
+/** Bump when Card gains fields, so cached cards get refetched. */
+export const CARD_VERSION = 2;
+
+interface ScryfallFace {
+  name: string;
+  mana_cost?: string;
+  type_line?: string;
+  oracle_text?: string;
+  colors?: string[];
+  image_uris?: Record<string, string>;
+  artist?: string;
+  power?: string;
+  toughness?: string;
+  loyalty?: string;
+}
+
+interface ScryfallCard extends ScryfallFace {
+  id: string;
+  oracle_id?: string;
+  cmc: number;
+  color_identity: string[];
+  card_faces?: ScryfallFace[];
+  legalities: Record<string, string>;
+  prices: { usd?: string | null };
+}
+
+let lastRequest = 0;
+async function throttledFetch(url: string, init?: RequestInit): Promise<Response> {
+  const wait = lastRequest + REQUEST_GAP_MS - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastRequest = Date.now();
+  return fetch(url, { ...init, headers: { Accept: 'application/json', ...init?.headers } });
+}
+
+export const cardKey = (name: string) => name.trim().toLowerCase();
+
+function toCard(c: ScryfallCard): Card {
+  const front = c.card_faces?.[0];
+  const faces = c.card_faces ?? [];
+  const images = c.image_uris ?? front?.image_uris;
+  const join = (pick: (f: ScryfallFace) => string | undefined) =>
+    faces.length ? faces.map(pick).filter(Boolean).join(' // ') : '';
+  return {
+    key: cardKey(c.name),
+    id: c.id,
+    oracleId: c.oracle_id ?? c.id,
+    name: c.name,
+    manaCost: c.mana_cost || join((f) => f.mana_cost),
+    cmc: c.cmc,
+    typeLine: c.type_line || join((f) => f.type_line),
+    oracleText: c.oracle_text || join((f) => f.oracle_text),
+    colors: c.colors ?? [...new Set(faces.flatMap((f) => f.colors ?? []))],
+    colorIdentity: c.color_identity,
+    artCrop: images?.art_crop,
+    image: images?.normal,
+    artist: c.artist ?? front?.artist,
+    priceUsd: c.prices.usd ? Number(c.prices.usd) : undefined,
+    legalities: c.legalities,
+    power: c.power ?? front?.power,
+    toughness: c.toughness ?? front?.toughness,
+    loyalty: c.loyalty ?? front?.loyalty,
+    v: CARD_VERSION,
+    fetchedAt: Date.now(),
+  };
+}
+
+export interface CollectionResult {
+  found: Card[];
+  notFound: string[];
+}
+
+/** Look up many cards by exact name, 75 per request (the API's batch limit). */
+export async function fetchCardsByName(names: string[]): Promise<CollectionResult> {
+  const found: Card[] = [];
+  const notFound: string[] = [];
+  for (let i = 0; i < names.length; i += 75) {
+    const chunk = names.slice(i, i + 75);
+    const res = await throttledFetch(`${API}/cards/collection`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifiers: chunk.map((name) => ({ name })) }),
+    });
+    if (!res.ok) throw new Error(`Scryfall lookup failed (${res.status})`);
+    const body = (await res.json()) as { data: ScryfallCard[]; not_found: { name: string }[] };
+    found.push(...body.data.map(toCard));
+    notFound.push(...body.not_found.map((n) => n.name));
+  }
+  return { found, notFound };
+}
+
+export async function autocomplete(query: string): Promise<string[]> {
+  if (query.trim().length < 2) return [];
+  const res = await throttledFetch(`${API}/cards/autocomplete?q=${encodeURIComponent(query)}`);
+  if (!res.ok) return [];
+  return ((await res.json()) as { data: string[] }).data;
+}
+
+/**
+ * Full Scryfall search (https://scryfall.com/docs/syntax). Returns at most one
+ * page of results; an empty list when nothing matches.
+ */
+export async function searchCards(query: string, order = 'edhrec'): Promise<Card[]> {
+  const params = new URLSearchParams({ q: query, unique: 'cards', order });
+  const res = await throttledFetch(`${API}/cards/search?${params}`);
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`Scryfall search failed (${res.status})`);
+  return ((await res.json()) as { data: ScryfallCard[] }).data.map(toCard);
+}
+
+export interface SearchPage {
+  cards: Card[];
+  total: number;
+  /** URL of the next page, if there is one (Scryfall pages hold 175 cards). */
+  next?: string;
+}
+
+export type SearchOrder = 'edhrec' | 'name' | 'cmc' | 'usd' | 'released' | 'rarity' | 'power';
+
+/** One page of a Scryfall search; pass `next` from the previous page to continue. */
+export async function searchPage(query: string, order: SearchOrder = 'edhrec', dir: 'auto' | 'asc' | 'desc' = 'auto', next?: string): Promise<SearchPage> {
+  const url = next ?? `${API}/cards/search?${new URLSearchParams({ q: query, unique: 'cards', order, dir })}`;
+  const res = await throttledFetch(url);
+  if (res.status === 404) return { cards: [], total: 0 };
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { details?: string } | null;
+    throw new Error(body?.details ?? `Scryfall search failed (${res.status})`);
+  }
+  const body = (await res.json()) as { data: ScryfallCard[]; total_cards: number; has_more: boolean; next_page?: string };
+  return { cards: body.data.map(toCard), total: body.total_cards, next: body.has_more ? body.next_page : undefined };
+}

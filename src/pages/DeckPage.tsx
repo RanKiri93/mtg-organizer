@@ -1,0 +1,237 @@
+import { useEffect, useMemo, type CSSProperties } from 'react';
+import { Link, useBlocker, useNavigate, useParams } from 'react-router';
+import { AnimatePresence, motion } from 'motion/react';
+import { deleteDeck, saveDeckList, updateDeck, useCard, useDeck, useOwnedMap, useResolvedEntries } from '../data/repo';
+import { withoutEmpty } from '../lib/deckDiff';
+import { checkDeck, problems } from '../lib/legality';
+import { staleLines } from '../lib/guides';
+import { cardKey } from '../lib/scryfall';
+import { curveCounts, keyNumbers, type ResolvedEntry } from '../lib/stats';
+import { Button, Chip } from '../components/ui';
+import { CurvePanel, KeyStats } from '../components/deck/DeckStats';
+import { DrawSimulator } from '../components/deck/DrawSimulator';
+import { SideboardGuides } from '../components/deck/SideboardGuides';
+import { StrategyNotes } from '../components/deck/StrategyNotes';
+import { Decklist } from '../components/deck/Decklist';
+import { ChangesBar, type BuyLine } from '../components/deck/ChangesBar';
+import { History } from '../components/deck/History';
+import { ManaBase } from '../components/deck/ManaBase';
+import { ExportMenu } from '../components/deck/ExportMenu';
+import { EditorProvider, useDeckEditorState, useEditorShortcuts, type HoverChange } from '../components/deck/editor';
+import { ManaRing, colorShares, deckThemeVars, useArtColor } from '../components/deck/palette';
+
+const total = (es: { quantity: number }[]) => es.reduce((n, e) => n + e.quantity, 0);
+const nonEmpty = (es: ResolvedEntry[]) => es.filter((e) => e.quantity > 0);
+
+/** The main deck as it would be after the hovered +1 / −1 / move. */
+function applyHover(main: ResolvedEntry[], side: ResolvedEntry[], h: HoverChange | null): ResolvedEntry[] | undefined {
+  if (!h) return undefined;
+  if (h.board === 'main') return main.map((e) => (e.name === h.name ? { ...e, quantity: Math.max(0, e.quantity + h.delta) } : e));
+  if (h.moveTo === 'main') {
+    const from = side.find((e) => e.name === h.name);
+    if (!from) return undefined;
+    const hit = main.some((e) => e.name === h.name);
+    return hit ? main.map((e) => (e.name === h.name ? { ...e, quantity: e.quantity + 1 } : e)) : [...main, { ...from, quantity: 1 }];
+  }
+  return undefined;
+}
+
+/** Copies per card name across main and sideboard. */
+const totalsByName = (lists: { main: { name: string; quantity: number }[]; side: { name: string; quantity: number }[] }) => {
+  const m = new Map<string, number>();
+  for (const e of [...lists.main, ...lists.side]) m.set(e.name, (m.get(e.name) ?? 0) + e.quantity);
+  return m;
+};
+
+export function DeckPage() {
+  const { id } = useParams();
+  const deck = useDeck(id);
+  const navigate = useNavigate();
+  const editor = useDeckEditorState(deck);
+  const dirty = !!editor?.dirty;
+
+  const saved = useResolvedEntries(deck?.main);
+  const main = useResolvedEntries(editor?.lists.main);
+  const side = useResolvedEntries(editor?.lists.side);
+  const liveMain = useMemo(() => main.entries && nonEmpty(main.entries), [main.entries]);
+  const liveSide = useMemo(() => side.entries && nonEmpty(side.entries), [side.entries]);
+  const cover = useCard(deck?.coverCard);
+  const owned = useOwnedMap();
+  const artColor = useArtColor(cover?.artCrop);
+
+  useEditorShortcuts(editor);
+
+  // Don't lose unsaved edits to a stray click or a closed tab.
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return;
+    if (confirm('Discard your unsaved deck changes?')) blocker.proceed();
+    else blocker.reset();
+  }, [blocker]);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  const shares = useMemo(() => (liveMain ? colorShares(liveMain) : []), [liveMain]);
+  const theme = useMemo(() => deckThemeVars(shares, artColor), [shares, artColor]);
+  const colors = useMemo(() => [...new Set((liveMain ?? []).flatMap((e) => e.card?.colorIdentity ?? []))].sort((a, b) => 'WUBRG'.indexOf(a) - 'WUBRG'.indexOf(b)), [liveMain]);
+
+  if (deck === undefined || !editor) return null;
+  if (deck === null)
+    return (
+      <p className="text-soft">
+        That deck doesn't exist. <Link to="/">Back to your decks</Link>
+      </p>
+    );
+
+  const mainCount = total(deck.main);
+  const sideCount = total(deck.side);
+  const error = main.error ?? side.error;
+  const missing = [...new Set([...main.missing, ...side.missing])];
+  const ready = liveMain && liveSide && main.entries && side.entries && saved.entries;
+  const checks = ready ? checkDeck(liveMain, liveSide, deck.format) : [];
+  const issues = problems(checks);
+
+  const remove = async () => {
+    if (!confirm(`Delete “${deck.name}”? This can't be undone.`)) return;
+    await deleteDeck(deck.id);
+    navigate('/');
+  };
+
+  // Save-bar figures: price change, cards to buy, and plans this change would break.
+  const prices = new Map([...(main.entries ?? []), ...(side.entries ?? [])].map((e) => [e.name, e.card?.priceUsd]));
+  const priceDelta = editor.changes.reduce((n, c) => n + (prices.get(c.name) ?? 0) * c.delta, 0);
+  const before = totalsByName(deck);
+  const after = totalsByName(editor.lists);
+  const toBuy: BuyLine[] = [...after]
+    .map(([name, n]) => ({ name, quantity: n - Math.max(before.get(name) ?? 0, owned?.get(cardKey(name)) ?? 0), price: prices.get(name) }))
+    .filter((b) => b.quantity > 0);
+  const cleanDraft = { main: withoutEmpty(editor.lists.main), side: withoutEmpty(editor.lists.side) };
+  const staleGuides = deck.sideboardGuides.filter((g) => !staleLines(g, deck.main, deck.side).length && staleLines(g, cleanDraft.main, cleanDraft.side).length).map((g) => g.opponent);
+
+  const onSave = async (note: string) => {
+    if (!editor.draft || !liveMain) return;
+    await saveDeckList(deck.id, editor.draft.lists, note, {}, { swaps: editor.draft.swaps, stats: { ...keyNumbers(liveMain), curve: curveCounts(liveMain) } });
+    editor.discard();
+  };
+
+  return (
+    <EditorProvider value={editor}>
+      <div className="flex flex-col gap-4" style={theme as CSSProperties}>
+        <section className="relative flex min-h-[360px] items-end overflow-hidden rounded-[var(--radius-hero)] bg-raised sm:min-h-[440px]">
+          {cover?.artCrop && (
+            <motion.img
+              key={cover.artCrop}
+              src={cover.artCrop}
+              alt={`${cover.name}, art by ${cover.artist ?? 'unknown artist'}`}
+              className="absolute inset-0 h-full w-full object-cover object-[center_30%]"
+              initial={{ opacity: 0, scale: 1.06 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 1.1, ease: 'easeOut' }}
+            />
+          )}
+          {/* The scrim fades into a dark tint of the art's own color, so each hero blends into its picture. */}
+          <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, transparent 35%, color-mix(in oklab, var(--deck-art) 22%, rgb(14 15 18 / 0.92)) 100%)' }} />
+          <div className="absolute inset-x-0 bottom-0 h-1.5" style={{ background: 'var(--deck-stripe)' }} aria-hidden="true" />
+          <div className="relative flex w-full flex-wrap items-end justify-between gap-6 p-6 sm:p-8">
+            <div>
+              <div className="mb-3.5 flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-bone/15 px-2.5 py-1 backdrop-blur-md">
+                  <ManaRing shares={shares} size={22} />
+                </span>
+                <Chip>{deck.format[0].toUpperCase() + deck.format.slice(1)}</Chip>
+                {deck.archetype && <Chip>{deck.archetype}</Chip>}
+                <Chip>{sideCount ? `${mainCount} + ${sideCount}` : mainCount}</Chip>
+                {ready && (
+                  <span
+                    title={issues.map((i) => i.text).join('\n') || 'Deck size, copy limits and format legality all check out'}
+                    className={`rounded-full px-3 py-1.5 text-[13px] font-semibold backdrop-blur-md ${issues.length ? 'bg-minus-bg/90 text-minus' : 'bg-plus-bg/90 text-plus'}`}
+                  >
+                    {issues.length ? `${issues.length} issue${issues.length === 1 ? '' : 's'}` : 'Legal'}
+                  </span>
+                )}
+              </div>
+              <h1 className="m-0 font-display text-[clamp(44px,7vw,88px)] font-extrabold leading-[0.95] tracking-tight">{deck.name}</h1>
+              {deck.description && <p className="m-0 mt-3 max-w-[520px] text-soft">{deck.description}</p>}
+            </div>
+            <div className="flex flex-wrap gap-2.5">
+              <Link to={`/decks/${deck.id}/playtest`} className="inline-flex min-h-11 items-center rounded-full bg-bone px-5 text-[15px] font-semibold text-ink no-underline hover:bg-white">
+                Playtest
+              </Link>
+              <Link to={`/decks/${deck.id}/vs`} className="inline-flex min-h-11 items-center rounded-full border border-bone/40 bg-ink/40 px-5 text-[15px] font-semibold text-bone no-underline backdrop-blur-md hover:bg-bone/10">
+                Play vs Claude
+              </Link>
+              <Link to={`/decks/${deck.id}/edit`} className="inline-flex min-h-11 items-center rounded-full border border-bone/40 bg-ink/40 px-5 text-[15px] font-semibold text-bone no-underline backdrop-blur-md hover:bg-bone/10">
+                Edit list
+              </Link>
+              <ExportMenu deck={deck} />
+              <label className="sr-only" htmlFor="cover-art">
+                Cover art
+              </label>
+              <select
+                id="cover-art"
+                className="min-h-11 max-w-56 cursor-pointer rounded-full border border-bone/40 bg-ink/40 px-4 text-[15px] text-bone backdrop-blur-md"
+                value={deck.coverCard ?? ''}
+                onChange={(e) => updateDeck(deck.id, { coverCard: e.target.value })}
+              >
+                {deck.main.map((e) => (
+                  <option key={e.name} value={e.name}>
+                    {`Art: ${e.name}`}
+                  </option>
+                ))}
+              </select>
+              <Button variant="outline" onClick={remove}>
+                Delete
+              </Button>
+            </div>
+          </div>
+        </section>
+
+        {(error || missing.length > 0) && (
+          <p role="alert" className="m-0 rounded-xl bg-minus-bg px-4 py-3 text-sm text-minus">
+            {error ? `Couldn't reach Scryfall: ${error}` : `Scryfall doesn't recognise: ${missing.join(', ')}. Fix them in Edit list.`}
+          </p>
+        )}
+
+        {ready ? (
+          <>
+            <KeyStats entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} />
+            <div className="flex flex-wrap gap-4">
+              <CurvePanel entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} />
+              <DrawSimulator entries={liveMain} />
+            </div>
+            <div className="flex flex-wrap gap-4">
+              <SideboardGuides deck={deck} />
+              <StrategyNotes deck={deck} />
+            </div>
+            <Decklist main={main.entries!} side={side.entries!} owned={owned} format={deck.format} colors={colors} />
+            <ManaBase entries={liveMain} format={deck.format} colors={colors} owned={owned} />
+            <History deck={deck} />
+          </>
+        ) : (
+          <p className="text-muted">Loading cards…</p>
+        )}
+
+        {/* Room so the changes bar never covers the end of the page. */}
+        {dirty && <div aria-hidden="true" className="h-48" />}
+        <AnimatePresence>
+          {dirty && ready && (
+            <ChangesBar
+              before={keyNumbers(saved.entries!)}
+              after={keyNumbers(liveMain)}
+              counts={{ main: [mainCount, total(cleanDraft.main)], side: [sideCount, total(cleanDraft.side)] }}
+              problems={issues}
+              staleGuides={staleGuides}
+              priceDelta={priceDelta}
+              toBuy={toBuy}
+              onSave={onSave}
+            />
+          )}
+        </AnimatePresence>
+      </div>
+    </EditorProvider>
+  );
+}
