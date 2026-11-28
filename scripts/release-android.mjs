@@ -13,7 +13,9 @@ const args = process.argv.slice(2);
 const level = args.includes('--major') ? 0 : args.includes('--minor') ? 1 : 2;
 const notes = args.filter((a) => !a.startsWith('--')).join(' ').trim();
 
-const run = (cmd, cmdArgs, opts = {}) => execFileSync(cmd, cmdArgs, { cwd: root, stdio: 'inherit', shell: process.platform === 'win32', ...opts });
+// No shell: it would split arguments with spaces ("Release 0.1.1"). Only npm,
+// a .cmd script on Windows, needs one, and its arguments have no spaces.
+const run = (cmd, cmdArgs, opts = {}) => execFileSync(cmd, cmdArgs, { cwd: root, stdio: 'inherit', ...opts });
 const read = (cmd, cmdArgs) => execFileSync(cmd, cmdArgs, { cwd: root, encoding: 'utf8' }).trim();
 
 // A fresh install of the GitHub CLI isn't on PATH until a new terminal opens.
@@ -54,7 +56,7 @@ console.log(`\nReleasing ${version}${notes ? `: ${notes}` : ''}\n`);
 let committed = false;
 try {
   // 2. Build the web app and the APK with the new version baked into both.
-  run('npm', ['run', 'android:apk']);
+  run('npm', ['run', 'android:apk'], { shell: process.platform === 'win32' });
   const out = join(root, 'release');
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out);
@@ -66,7 +68,7 @@ try {
   committed = true;
   run('git', ['push', '-q']);
   const sha = read('git', ['rev-parse', 'HEAD']);
-  run(gh, ['release', 'create', `v${version}`, apk, '--title', `Planeswalk ${version}`, '--notes', notes || `Planeswalk ${version}`, '--target', sha], { shell: false });
+  run(gh, ['release', 'create', `v${version}`, apk, '--title', `Planeswalk ${version}`, '--notes', notes || `Planeswalk ${version}`, '--target', sha]);
   console.log(`\nPublished ${version}.`);
 } catch {
   if (committed) {
