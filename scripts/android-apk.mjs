@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
 const studioJdk = process.platform === 'win32'
-  ? 'C:\Program Files\Android\Android Studio\jbr'
+  ? 'C:/Program Files/Android/Android Studio/jbr'
   : process.platform === 'darwin'
     ? '/Applications/Android Studio.app/Contents/jbr/Contents/Home'
     : '/opt/android-studio/jbr';

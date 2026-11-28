@@ -1,5 +1,6 @@
 import { NavLink, Outlet } from 'react-router';
 import { AccountButton } from './Account';
+import { UpdateBanner } from './UpdateBanner';
 
 const links = [
   { to: '/', label: 'Decks', end: true },
@@ -38,6 +39,7 @@ export function Layout() {
           <AccountButton />
         </div>
       </header>
+      <UpdateBanner />
       <main className="mx-auto max-w-[1200px] px-4 sm:px-6">
         <Outlet />
       </main>

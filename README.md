@@ -12,6 +12,7 @@ npm run build
 - Card data and art come from the [Scryfall API](https://scryfall.com/docs/api) and are cached in the browser.
 - Decks and collection live in the browser's IndexedDB (`src/data/db.ts`). All UI code goes through `src/data/repo.ts`.
 - Optional cloud sync (Firebase, free Spark plan): sign in from the header and decks + collection sync between devices (`src/data/sync.ts`). Without a `.env.local` the app runs local-only.
+- Design mockups: https://claude.ai/artifact/8UWTEDizTbxh8Cw9PxgGTR
 
 ## Cloud sync setup (once)
 
@@ -34,4 +35,18 @@ npm run android:open   # or open in Android Studio and Run on a plugged-in phone
 ```
 
 Rebuild after any web change; the Firebase config is baked in at build time.
-- Design mockups: https://claude.ai/artifact/8UWTEDizTbxh8Cw9PxgGTR
+
+### Releasing an update to the phone
+
+```bash
+npm run android:release -- "What changed"    # 0.1.0 → 0.1.1 (--minor / --major for bigger bumps)
+```
+
+Builds the APK, commits and pushes the version bump, and publishes it as a GitHub release (needs
+`gh auth login` once, and a clean working tree). The installed app checks the latest release when it
+opens and offers the update. Build releases on the same machine each time: Android only accepts an
+update signed with the same key (the debug key in `~/.android/debug.keystore`).
+
+### App icon
+
+Bloodbraid Elf art; see `resources/README.md` to change it or regenerate the icons.
