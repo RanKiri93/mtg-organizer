@@ -10,7 +10,7 @@ export type AiStatus =
   | { kind: 'proposal'; window: Window; action: AiAction; warnings: string[] }
   | { kind: 'error'; window: Window; message: string };
 
-const WINDOW_LABEL: Record<Window, string> = { main: 'Claude’s turn', block: 'Claude is blocking', respond: 'Claude may respond' };
+const WINDOW_LABEL: Record<Window, string> = { main: 'Claude’s turn', block: 'Claude is blocking', respond: 'Claude may respond', resolve: 'Claude is choosing' };
 
 export function Proposal({
   status,

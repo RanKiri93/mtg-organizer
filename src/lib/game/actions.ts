@@ -15,13 +15,17 @@ import {
   isLandCard,
   moveCard,
   playLand,
+  putOnBottom,
   putOnTop,
   resolveSpell,
+  revealUntil,
   setLife,
   shuffleLibrary,
   tap,
   type CardDb,
+  type CardFilter,
   type GameState,
+  type RestTo,
   type GZone,
   type Side,
 } from './engine';
@@ -30,7 +34,7 @@ import {
 export type Target = string;
 
 export interface Effect {
-  kind: 'damage' | 'life' | 'destroy' | 'exile' | 'bounce' | 'move' | 'draw' | 'discard' | 'mill' | 'counters' | 'token' | 'tap' | 'untap' | 'search';
+  kind: 'damage' | 'life' | 'destroy' | 'exile' | 'bounce' | 'move' | 'draw' | 'discard' | 'mill' | 'counters' | 'token' | 'tap' | 'untap' | 'search' | 'reveal_until' | 'look';
   target: Target | null;
   amount: number | null;
   /** For move: the zone. */
@@ -40,7 +44,14 @@ export interface Effect {
   power: number | null;
   toughness: number | null;
   tapped: boolean | null;
+  /** For reveal_until: the kind of card to stop at. */
+  filter: CardFilter | null;
+  /** For reveal_until: where the other revealed cards go. */
+  rest: RestTo | null;
 }
+
+/** Where arrange puts a card. Library top moves are listed top first. */
+export type Destination = 'hand' | 'battlefield' | 'graveyard' | 'exile' | 'library_top' | 'library_bottom';
 
 export type AiAction =
   | { type: 'play_land'; card_id: string; enters_tapped: boolean; say: string; plan: string }
@@ -48,9 +59,11 @@ export type AiAction =
   | { type: 'use_ability'; card_id: string; tap_self: boolean; sacrifice_self: boolean; tap_ids: string[]; effects: Effect[]; say: string; plan: string }
   | { type: 'attack'; attacker_ids: string[]; say: string; plan: string }
   | { type: 'block'; blocks: { blocker_id: string; attacker_id: string }[]; say: string; plan: string }
+  | { type: 'arrange'; moves: { card_id: string; to: Destination }[]; say: string; plan: string }
   | { type: 'pass'; say: string; plan: string };
 
-export type Window = 'main' | 'block' | 'respond';
+/** "resolve": Claude finishes an effect that showed it cards (scry, Impulse, Brainstorm). */
+export type Window = 'main' | 'block' | 'respond' | 'resolve';
 
 const side = (t: Target | null): Side | null => (t === 'me' ? 'ai' : t === 'opponent' ? 'you' : null);
 
@@ -103,7 +116,50 @@ function applyEffect(g: GameState, e: Effect, db: CardDb): GameState {
       const next = zone === 'battlefield' ? enterBattlefield(g, found.id, db, !!e.tapped) : moveCard(g, found.id, zone);
       return shuffleLibrary(next, 'ai');
     }
+    case 'reveal_until': {
+      // Abundant Harvest, cascade: the table reveals, so nobody has to know the library order.
+      const zone = e.zone ?? 'hand';
+      return revealUntil(g, who ?? 'ai', db, { filter: e.filter ?? 'any', maxMv: e.amount, to: zone, tapped: !!e.tapped, rest: e.rest ?? 'bottom_random' });
+    }
+    case 'look': {
+      // Claude sees these cards in its next request and places them with an arrange move.
+      const ids = cardsOf(g, 'ai', 'library').slice(0, Math.max(0, e.amount ?? 1)).map((c) => c.id);
+      const source = g.cards.find((c) => c.id === e.target)?.name ?? e.name ?? 'an effect';
+      return addLog({ ...g, pending: { source, ids } }, 'ai', ids.length ? `looks at the top ${ids.length} card${ids.length === 1 ? '' : 's'} of its library.` : `is resolving ${source}.`);
+    }
   }
+}
+
+/** Where arrange may take a card from: what Claude is looking at, or its own hand (Brainstorm). */
+const arrangeable = (g: GameState, id: string) => {
+  const c = g.cards.find((x) => x.id === id);
+  return !!c && c.owner === 'ai' && ((c.zone === 'library' && !!g.pending?.ids.includes(id)) || c.zone === 'hand');
+};
+
+function arrange(g: GameState, moves: { card_id: string; to: Destination }[], db: CardDb): GameState {
+  let next = g;
+  const counts: Record<string, number> = {};
+  const shown: string[] = [];
+  // Library top: the first one listed ends up on top, so put them there last-first.
+  const tops = moves.filter((m) => m.to === 'library_top').reverse();
+  for (const m of [...moves.filter((m) => m.to !== 'library_top'), ...tops]) {
+    if (!arrangeable(g, m.card_id)) continue;
+    const name = g.cards.find((c) => c.id === m.card_id)!.name;
+    if (m.to === 'library_top') next = putOnTop(next, m.card_id);
+    else if (m.to === 'library_bottom') next = putOnBottom(next, m.card_id);
+    else if (m.to === 'battlefield') next = enterBattlefield(next, m.card_id, db);
+    else next = moveCard(next, m.card_id, m.to);
+    counts[m.to] = (counts[m.to] ?? 0) + 1;
+    // Hand and library stay hidden from you; the rest is public.
+    if (m.to === 'graveyard' || m.to === 'exile' || m.to === 'battlefield') shown.push(`${name} ${m.to === 'battlefield' ? 'onto the battlefield' : `into ${m.to === 'exile' ? 'exile' : 'the graveyard'}`}`);
+  }
+  const hidden = [
+    counts.hand && `${counts.hand} into its hand`,
+    counts.library_top && `${counts.library_top} on top of its library`,
+    counts.library_bottom && `${counts.library_bottom} on the bottom`,
+  ].filter(Boolean);
+  const parts = [...shown, ...hidden];
+  return addLog({ ...next, pending: undefined }, 'ai', parts.length ? `puts ${parts.join(', ')}.` : 'leaves the cards where they are.');
 }
 
 const applyEffects = (g: GameState, effects: Effect[], db: CardDb) => effects.reduce((s, e) => applyEffect(s, e, db), g);
@@ -129,6 +185,8 @@ export function applyAction(g: GameState, a: AiAction, db: CardDb): GameState {
       return declareAttackers(g, a.attacker_ids);
     case 'block':
       return declareBlocks(g, a.blocks.map((b) => ({ blocker: b.blocker_id, attacker: b.attacker_id })));
+    case 'arrange':
+      return arrange(g, a.moves, db);
     case 'pass':
       return g;
   }
@@ -153,6 +211,7 @@ export function badReferences(g: GameState, a: AiAction): string[] {
       need(b.blocker_id, ['battlefield'], 'ai', 'a creature you control');
       need(b.attacker_id, ['battlefield'], 'you', "one of your opponent's attackers");
     }
+  if (a.type === 'arrange') for (const m of a.moves) if (!arrangeable(g, m.card_id)) bad.push(`${m.card_id} is not a card you're looking at or a card in your hand`);
   for (const e of effects) if (e.target && e.target !== 'me' && e.target !== 'opponent' && !g.cards.some((c) => c.id === e.target)) bad.push(`effect target ${e.target} doesn't exist`);
   return bad;
 }
@@ -194,6 +253,11 @@ export function warnings(g: GameState, a: AiAction, db: CardDb, window: Window):
       if (c.sick && !/\bHaste\b/i.test(db.get(c.name)?.oracleText ?? '')) w.push(`${c.name} came in this turn (no haste).`);
     }
   }
+  if (a.type === 'arrange' && g.pending) {
+    const placed = new Set(a.moves.map((m) => m.card_id));
+    const left = g.pending.ids.filter((id) => !placed.has(id)).length;
+    if (left) w.push(`${left} of the cards Claude looked at ${left === 1 ? "isn't" : "aren't"} placed; ${left === 1 ? 'it stays' : 'they stay'} on top.`);
+  }
   if (a.type === 'block')
     for (const b of a.blocks) {
       const c = card(b.blocker_id);
@@ -218,6 +282,13 @@ export function describe(g: GameState, a: AiAction): string {
       return a.attacker_ids.length ? `Attack with ${a.attacker_ids.map(name).join(', ')}` : 'No attack';
     case 'block':
       return a.blocks.length ? `Block: ${a.blocks.map((b) => `${name(b.blocker_id)} blocks ${name(b.attacker_id)}`).join(', ')}` : 'No blocks';
+    case 'arrange': {
+      // Only what you'd see across the table: public zones by name, hidden ones as counts.
+      const n = (to: Destination) => a.moves.filter((m) => m.to === to).length;
+      const pub = a.moves.filter((m) => m.to === 'graveyard' || m.to === 'exile' || m.to === 'battlefield').map((m) => `${name(m.card_id)} to ${m.to}`);
+      const hid = [n('hand') && `${n('hand')} to hand`, n('library_top') && `${n('library_top')} on top`, n('library_bottom') && `${n('library_bottom')} on the bottom`].filter(Boolean);
+      return `Finish ${g.pending?.source ?? 'resolving'}: ${[...pub, ...hid].join(', ') || 'leave them'}`;
+    }
     case 'pass':
       return 'Pass';
   }
@@ -254,5 +325,11 @@ export function describeEffect(g: GameState, e: Effect): string {
       return `Untap ${t}`;
     case 'search':
       return `Search for ${e.name ?? 'a card'}${e.zone === 'battlefield' ? ` onto the battlefield${e.tapped ? ' tapped' : ''}` : e.zone === 'library' ? ', then put it on top' : ` into ${e.zone ?? 'hand'}`}`;
+    case 'reveal_until': {
+      const rest = { bottom_random: 'rest on the bottom in a random order', bottom: 'rest on the bottom', graveyard: 'rest into the graveyard', exile: 'rest into exile' }[e.rest ?? 'bottom_random'];
+      return `${e.target === 'opponent' ? 'You reveal' : 'Reveal'} until a ${(e.filter ?? 'any').replace('_', ' ')} card${e.amount !== null ? ` with mana value ≤ ${e.amount}` : ''}: it goes to ${e.zone ?? 'hand'}, ${rest}`;
+    }
+    case 'look':
+      return (e.amount ?? 1) > 0 ? `Look at the top ${e.amount ?? 1} card${(e.amount ?? 1) === 1 ? '' : 's'}, then choose` : 'Choose cards from hand next';
   }
 }

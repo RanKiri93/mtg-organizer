@@ -52,6 +52,8 @@ export interface GameState {
   aiPlan: string;
   nextId: number;
   winner?: Side;
+  /** Claude is partway through an effect that needs it to see cards and choose (scry, Impulse, Brainstorm): it finishes with an arrange move. */
+  pending?: { source: string; ids: string[] };
 }
 
 export type CardDb = Map<string, Card>;
@@ -210,6 +212,61 @@ export function moveCard(g: GameState, id: string, zone: GZone, opts: { tapped?:
   if (zone === 'library') return { ...g, cards: [...g.cards.filter((c) => c.id !== id), { ...card, ...reset }] };
   return patch(g, id, reset);
 }
+
+/** Card kinds an effect can ask for ("reveal until you reveal a land"). */
+export type CardFilter = 'any' | 'land' | 'nonland' | 'creature' | 'noncreature' | 'instant_or_sorcery' | 'artifact' | 'enchantment' | 'permanent';
+export const CARD_FILTERS: CardFilter[] = ['any', 'land', 'nonland', 'creature', 'noncreature', 'instant_or_sorcery', 'artifact', 'enchantment', 'permanent'];
+
+export function matchesFilter(card: GCard, db: CardDb, filter: CardFilter, maxMv: number | null = null): boolean {
+  const info = db.get(card.name);
+  const type = info?.typeLine ?? '';
+  if (maxMv !== null && (info?.cmc ?? 0) > maxMv) return false;
+  switch (filter) {
+    case 'any':
+      return true;
+    case 'land':
+      return /\bLand\b/.test(type);
+    case 'nonland':
+      return !/\bLand\b/.test(type);
+    case 'creature':
+      return /\bCreature\b/.test(type);
+    case 'noncreature':
+      return !/\bCreature\b/.test(type);
+    case 'instant_or_sorcery':
+      return /\b(Instant|Sorcery)\b/.test(type);
+    case 'artifact':
+      return /\bArtifact\b/.test(type);
+    case 'enchantment':
+      return /\bEnchantment\b/.test(type);
+    case 'permanent':
+      return !/\b(Instant|Sorcery)\b/.test(type);
+  }
+}
+
+export type RestTo = 'bottom_random' | 'bottom' | 'graveyard' | 'exile';
+
+/**
+ * Reveal cards from the top of a library until one matches, put it into `to`,
+ * and the other revealed cards where `rest` says (Abundant Harvest, cascade).
+ */
+export function revealUntil(g: GameState, side: Side, db: CardDb, opts: { filter: CardFilter; maxMv?: number | null; to: GZone; tapped?: boolean; rest: RestTo }, random = Math.random): GameState {
+  const lib = cardsOf(g, side, 'library');
+  const hit = lib.findIndex((c) => matchesFilter(c, db, opts.filter, opts.maxMv ?? null));
+  const revealed = hit === -1 ? lib : lib.slice(0, hit + 1);
+  const found = hit === -1 ? null : lib[hit];
+  const others = found ? revealed.slice(0, -1) : revealed;
+  let next = g;
+  if (found) next = opts.to === 'battlefield' ? enterBattlefield(next, found.id, db, !!opts.tapped) : opts.to === 'library' ? putOnTop(next, found.id) : moveCard(next, found.id, opts.to);
+  const rest = opts.rest === 'bottom_random' ? shuffle(others, random) : others;
+  for (const c of rest) next = opts.rest === 'graveyard' || opts.rest === 'exile' ? moveCard(next, c.id, opts.rest) : putOnBottom(next, c.id);
+  const names = revealed.map((c) => c.name).join(', ') || 'nothing';
+  const where = { bottom_random: 'on the bottom in a random order', bottom: 'on the bottom', graveyard: 'into the graveyard', exile: 'into exile' }[opts.rest];
+  const what = found ? `puts ${found.name} ${opts.to === 'battlefield' ? 'onto the battlefield' : `into ${opts.to === 'hand' ? 'hand' : opts.to}`}` : `finds no ${opts.filter.replace('_', ' ')} card`;
+  return log(next, side, `reveals ${names}; ${what}${others.length ? `, and the rest go ${where}` : ''}.`);
+}
+
+/** Put a card on the bottom of its owner's library (the last library card in list order). Tokens cease to exist. */
+export const putOnBottom = (g: GameState, id: string): GameState => moveCard(g, id, 'library');
 
 /** Put a card on top of its owner's library (the first library card in list order is drawn next). */
 export function putOnTop(g: GameState, id: string): GameState {

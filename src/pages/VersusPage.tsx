@@ -31,6 +31,7 @@ import {
   createToken,
   shuffleLibrary,
   putOnTop,
+  putOnBottom,
   type CardDb,
   type GameState,
   type GCard,
@@ -65,6 +66,7 @@ const ALLOWED: Record<Window, AiAction['type'][]> = {
   main: ['play_land', 'cast_spell', 'use_ability', 'attack', 'pass'],
   block: ['block', 'pass'],
   respond: ['cast_spell', 'use_ability', 'pass'],
+  resolve: ['arrange'],
 };
 
 function loadSettings(): ClaudeSettings {
@@ -208,8 +210,45 @@ function LibraryTools({ game, db, onChange }: { game: GameState; db: CardDb; onC
     onChange(g);
   };
   const small = 'min-h-9 cursor-pointer rounded-full border border-line bg-transparent px-3 text-[13px] text-soft hover:bg-raised hover:text-bone';
+  // Scry, surveil, impulse draw: you look at the top card privately; Claude sees it only if it goes to the graveyard or exile.
+  const top = cardsOf(game, 'you', 'library')[0];
+  const topTo = (where: 'bottom' | 'graveyard' | 'exile') => {
+    if (!top) return;
+    const g =
+      where === 'bottom'
+        ? addLog(putOnBottom(game, top.id), 'you', 'puts the top card of the library on the bottom.')
+        : addLog(moveCard(game, top.id, where), 'you', where === 'exile' ? `exiles ${top.name} from the top of the library.` : `puts ${top.name} from the top of the library into the graveyard.`);
+    onChange(g);
+  };
   return (
     <div className="flex flex-wrap gap-2">
+      <details className="relative">
+        <summary className={`${small} inline-flex list-none items-center`}>Top card</summary>
+        <div className="absolute bottom-full left-0 z-30 mb-2 flex w-[min(300px,80vw)] flex-col gap-2 rounded-2xl border border-line bg-raised p-3 shadow-2xl">
+          {top ? (
+            <>
+              <span className="text-[15px]">
+                <span className="text-muted">Top of your library: </span>
+                {top.name}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                <button type="button" className={small} onClick={() => topTo('bottom')}>
+                  To bottom
+                </button>
+                <button type="button" className={small} onClick={() => topTo('graveyard')}>
+                  To graveyard
+                </button>
+                <button type="button" className={small} onClick={() => topTo('exile')}>
+                  Exile
+                </button>
+              </div>
+              <span className="text-[12px] text-muted">For scry, surveil and "exile the top card" effects. Only you see the card unless it goes to the graveyard or exile.</span>
+            </>
+          ) : (
+            <span className="text-[13px] text-muted">Your library is empty.</span>
+          )}
+        </div>
+      </details>
       <details className="group relative">
         <summary className={`${small} inline-flex list-none items-center`}>Search library</summary>
         <div className="absolute bottom-full left-0 z-30 mb-2 flex w-[min(320px,80vw)] flex-col gap-2 rounded-2xl border border-line bg-raised p-3 shadow-2xl">
@@ -277,6 +316,8 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
   const gameRef = useRef<GameState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const busy = useRef(false);
+  /** The decision Claude was in when a "look" effect paused it; it carries on after the arrange move. */
+  const resumeRef = useRef<Window | null>(null);
 
   // Cards for both decks, then the opening hands.
   useEffect(() => {
@@ -318,7 +359,16 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
       const db = cardDb!;
       let g = gameRef.current!;
       if (action) g = applyAction(g, action, db);
-      if (window === 'main') {
+      if (window === 'resolve') {
+        // Skipped: drop the choice and leave the cards where they are.
+        if (!action) g = { ...g, pending: undefined };
+        const resume = resumeRef.current;
+        resumeRef.current = null;
+        if (resume === 'respond') g = resolveStack(g, db);
+      } else if (g.pending) {
+        // Claude has to see cards before this finishes; the rest of the decision waits for its arrange move.
+        resumeRef.current = window;
+      } else if (window === 'main') {
         if (!action || action.type === 'pass') g = endTurn(g);
         else if (action.type === 'attack' && !action.attacker_ids.length) g = { ...g, phase: 'main2' };
       } else if (window === 'block') {
@@ -384,6 +434,11 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
   // Claude's main phases: keep asking for moves until it passes or attacks.
   useEffect(() => {
     if (!game || !cardDb || game.winner || ai.kind !== 'idle' || busy.current) return;
+    // Finishing a "look" effect comes first, on either player's turn.
+    if (game.pending) {
+      void ask('resolve');
+      return;
+    }
     if (game.active === 'ai' && (game.phase === 'main1' || game.phase === 'main2')) void ask('main');
   }, [game, cardDb, ai.kind, ask]);
 
@@ -453,6 +508,7 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
     abortRef.current?.abort();
     busy.current = false;
     setPast((p) => p.slice(0, -1));
+    resumeRef.current = null;
     gameRef.current = prev;
     setGameState(prev);
     setAi({ kind: 'idle' });
@@ -474,10 +530,19 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
         actions.push({ label: 'Put onto battlefield', onClick: () => do_(enterBattlefield(game, sel.id, db)) });
         actions.push({ label: 'Discard', onClick: () => do_(moveCard(game, sel.id, 'graveyard')) });
         actions.push({ label: 'Put on top of library', onClick: () => do_(addLog(putOnTop(game, sel.id), 'you', 'puts a card from hand on top of the library.')) });
-        actions.push({ label: 'Exile', onClick: () => do_(moveCard(game, sel.id, 'exile')) });
+        actions.push({ label: 'Put on bottom of library', onClick: () => do_(addLog(putOnBottom(game, sel.id), 'you', 'puts a card from hand on the bottom of the library.')) });
+        actions.push({ label: 'Exile', onClick: () => do_(addLog(moveCard(game, sel.id, 'exile'), 'you', `exiles ${sel.name} from hand.`)) });
       }
     }
-    if (sel.zone === 'stack') actions.push({ label: 'Resolve now', primary: true, onClick: () => do_(resolveSpell(game, sel.id, db)) });
+    if (sel.zone === 'stack') {
+      actions.push({ label: 'Resolve now', primary: true, onClick: () => do_(resolveSpell(game, sel.id, db)) });
+      // Countered, or moved by an effect (Memory Lapse, Remand, flashback exile).
+      actions.push({ label: 'Countered: to graveyard', onClick: () => do_(addLog(moveCard(game, sel.id, 'graveyard'), 'you', `${sel.name} is countered.`)) });
+      actions.push({ label: 'Exile', onClick: () => do_(addLog(moveCard(game, sel.id, 'exile'), 'you', `exiles ${sel.name} from the stack.`)) });
+      actions.push({ label: 'Return to hand', onClick: () => do_(addLog(moveCard(game, sel.id, 'hand'), 'you', `returns ${sel.name} to hand.`)) });
+      actions.push({ label: 'Top of library', onClick: () => do_(addLog(putOnTop(game, sel.id), 'you', `puts ${sel.name} on top of its owner's library.`)) });
+      actions.push({ label: 'Bottom of library', onClick: () => do_(addLog(putOnBottom(game, sel.id), 'you', `puts ${sel.name} on the bottom of its owner's library.`)) });
+    }
     if (sel.zone === 'battlefield') {
       if (attackers && mine && isCreature(sel, db))
         actions.push(
@@ -496,11 +561,15 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
       actions.push({ label: mine ? 'To graveyard' : 'Destroy', onClick: () => do_(addLog(moveCard(game, sel.id, 'graveyard'), 'you', `puts ${sel.name} into the graveyard.`)) });
       actions.push({ label: 'Exile', onClick: () => do_(addLog(moveCard(game, sel.id, 'exile'), 'you', `exiles ${sel.name}.`)) });
       actions.push({ label: 'Return to hand', onClick: () => do_(addLog(moveCard(game, sel.id, 'hand'), 'you', `returns ${sel.name} to its owner's hand.`)) });
+      actions.push({ label: 'Top of library', onClick: () => do_(addLog(putOnTop(game, sel.id), 'you', `puts ${sel.name} on top of its owner's library.`)) });
+      actions.push({ label: 'Bottom of library', onClick: () => do_(addLog(putOnBottom(game, sel.id), 'you', `puts ${sel.name} on the bottom of its owner's library.`)) });
     }
     if (sel.zone === 'graveyard' || sel.zone === 'exile') {
       if (mine) actions.push({ label: 'Return to hand', onClick: () => do_(moveCard(game, sel.id, 'hand')) });
       actions.push({ label: 'Put onto battlefield', onClick: () => do_(enterBattlefield(game, sel.id, db)) });
-      actions.push({ label: sel.zone === 'graveyard' ? 'Exile' : 'To graveyard', onClick: () => do_(moveCard(game, sel.id, sel.zone === 'graveyard' ? 'exile' : 'graveyard')) });
+      actions.push({ label: sel.zone === 'graveyard' ? 'Exile' : 'To graveyard', onClick: () => do_(addLog(moveCard(game, sel.id, sel.zone === 'graveyard' ? 'exile' : 'graveyard'), 'you', sel.zone === 'graveyard' ? `exiles ${sel.name} from a graveyard.` : `puts ${sel.name} from exile into the graveyard.`)) });
+      actions.push({ label: 'Top of library', onClick: () => do_(addLog(putOnTop(game, sel.id), 'you', `puts ${sel.name} on top of its owner's library.`)) });
+      actions.push({ label: 'Bottom of library', onClick: () => do_(addLog(putOnBottom(game, sel.id), 'you', `puts ${sel.name} on the bottom of its owner's library.`)) });
     }
   }
 

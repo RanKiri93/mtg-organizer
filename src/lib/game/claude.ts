@@ -3,8 +3,8 @@
 // rest is the current board, your rulings, and what kind of decision is due.
 import Anthropic from '@anthropic-ai/sdk';
 import type { Card } from '../scryfall';
-import { cardsOf, isCreature, stats, type CardDb, type GameState, type GCard } from './engine';
-import type { AiAction, Effect, Window } from './actions';
+import { CARD_FILTERS, cardsOf, isCreature, stats, type CardDb, type GameState, type GCard } from './engine';
+import type { AiAction, Destination, Effect, Window } from './actions';
 
 export const MODELS = [
   { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'strongest play', price: { input: 4, output: 20, cacheRead: 0.2 }, fallbacks: true },
@@ -42,7 +42,7 @@ const PLAN = { type: 'string', description: 'Private notes to yourself for later
 const EFFECT = {
   type: 'object' as const,
   properties: {
-    kind: { type: 'string', enum: ['damage', 'life', 'destroy', 'exile', 'bounce', 'move', 'draw', 'discard', 'mill', 'counters', 'token', 'tap', 'untap', 'search'] },
+    kind: { type: 'string', enum: ['damage', 'life', 'destroy', 'exile', 'bounce', 'move', 'draw', 'discard', 'mill', 'counters', 'token', 'tap', 'untap', 'search', 'reveal_until', 'look'] },
     target: { type: 'string', description: '"me", "opponent", or a card id' },
     amount: { type: 'integer' },
     zone: { type: 'string', enum: ['library', 'hand', 'battlefield', 'graveyard', 'exile'] },
@@ -50,6 +50,8 @@ const EFFECT = {
     power: { type: 'integer' },
     toughness: { type: 'integer' },
     tapped: { type: 'boolean' },
+    filter: { type: 'string', enum: CARD_FILTERS, description: 'reveal_until: the kind of card to stop at.' },
+    rest: { type: 'string', enum: ['bottom_random', 'bottom', 'graveyard', 'exile'], description: 'reveal_until: where the other revealed cards go.' },
   },
   required: ['kind'],
   additionalProperties: false,
@@ -99,6 +101,15 @@ const TOOLS = [
     input_schema: obj({ blocks: { type: 'array', items: obj({ blocker_id: { type: 'string' }, attacker_id: { type: 'string' } }) }, say: SAY, plan: PLAN }),
   },
   {
+    name: 'arrange',
+    description: 'Finish an effect that showed you cards (after a "look" effect): say where each card you looked at goes. You may also move cards from your hand (Brainstorm). Cards put on top are listed top first.',
+    input_schema: obj({
+      moves: { type: 'array', items: obj({ card_id: { type: 'string' }, to: { type: 'string', enum: ['hand', 'battlefield', 'graveyard', 'exile', 'library_top', 'library_bottom'] } }) },
+      say: SAY,
+      plan: PLAN,
+    }),
+  },
+  {
     name: 'pass',
     description: 'Do nothing now: end your turn, or let the spell you were asked about resolve.',
     input_schema: obj({ say: SAY, plan: PLAN }),
@@ -114,8 +125,12 @@ How this table works:
 - Reply with exactly one tool call per message: one move at a time. You will be asked again after each move.
 - The table handles untapping, drawing, combat damage (basic: no first strike, trample, lifelink or deathtouch) and putting dead creatures into the graveyard. For keyword effects in combat, propose a use_ability afterwards with the extra effects.
 - Mana: tap your lands by listing their ids in tap_ids. Check that the lands you tap can make the colors you need, and that they are untapped.
-- Effects are edits to the table: damage (target + amount), life (target + amount, negative to lose), destroy/exile/bounce (target card), move (target card + zone), draw/mill (target player + amount), discard (target card in your hand), counters (target card + amount; +1/+1 counters on creatures, loyalty on planeswalkers), token (target player who gets it, name, power, toughness, amount, tapped), tap/untap (target card), search (name of a card in your library, zone, tapped; the library is then shuffled; zone "library" means shuffle and put the card on top).
+- Effects are edits to the table: damage (target + amount), life (target + amount, negative to lose), destroy/exile/bounce (target card), move (target card + zone; zone "library" puts it on the bottom of its owner's library), draw/mill (target player + amount), discard (target card in your hand), counters (target card + amount; +1/+1 counters on creatures, loyalty on planeswalkers), token (target player who gets it, name, power, toughness, amount, tapped), tap/untap (target card), search (name of a card in your library, zone, tapped; the library is then shuffled; zone "library" means shuffle and put the card on top).
 - Fetch lands: use_ability with sacrifice_self, a life effect of -1 on "me", and a search for the land you fetch.
+- You can't see your library, so never name or guess its cards. For effects that dig into it:
+  - "Reveal cards until you reveal a … card": a reveal_until effect. The table reveals and moves the cards for you. Set filter (land, nonland, creature, noncreature, instant_or_sorcery, artifact, enchantment, permanent, any), zone for the card found (default hand), rest for the others (default bottom_random), and amount for a highest mana value (cascade: nonland, amount = the spell's mana value minus 1, zone exile, rest bottom_random; then cast the exiled card in a later move). Example: Abundant Harvest choosing land is reveal_until with filter land.
+  - "Look at the top N cards" and then choose (scry, surveil, Impulse, Collected Company, Ancient Stirrings): a look effect with amount N. You'll then be shown those cards with their ids and asked to finish with the arrange tool, placing each one. For draw-then-put-back effects (Brainstorm), draw 3 then look with amount 0, and arrange the cards from your hand onto library_top.
+  - Shuffling the whole library to find a named card is search, as before.
 - Your opponent's hand and both libraries are hidden from you. Never assume what they hold.
 - If your opponent declined a move and gave a reason, that reason is a ruling for the rest of the game. Follow it.
 - Keep "say" short and in character as a friendly opponent; don't reveal your hand.`;
@@ -179,12 +194,24 @@ export function boardPrompt(g: GameState, db: CardDb): string {
     `\nRecent events:\n${g.log.slice(-14).map((l) => `- T${l.turn} ${l.side === 'ai' ? 'You' : l.side === 'you' ? 'Opponent' : 'Table'}: ${l.text}`).join('\n')}`,
     g.rulings.length ? `\nRulings from your opponent (follow these):\n${g.rulings.map((r) => `- ${r}`).join('\n')}` : '',
     g.aiPlan ? `\nYour notes: ${g.aiPlan}` : '',
+    pendingPrompt(g),
   ]
     .filter((l) => l !== '')
     .join('\n');
 }
 
+/** What Claude is looking at, while it finishes a "look" effect. Only Claude sees this. */
+function pendingPrompt(g: GameState): string {
+  if (!g.pending) return '';
+  const cards = g.pending.ids.map((id) => g.cards.find((c) => c.id === id)).filter((c): c is GCard => !!c && c.zone === 'library');
+  return cards.length
+    ? `\nYou are resolving ${g.pending.source}. The top ${cards.length} card${cards.length === 1 ? '' : 's'} of your library, top first: ${cards.map((c) => `[${c.id}] ${c.name}`).join('; ')}.`
+    : `\nYou are resolving ${g.pending.source}.`;
+}
+
 export function windowPrompt(g: GameState, window: Window, db: CardDb): string {
+  if (window === 'resolve')
+    return `Finish resolving ${g.pending?.source ?? 'your effect'} with the arrange tool, following its card text: place every card you looked at (hand, battlefield, graveyard, exile, library_top or library_bottom), plus any cards from your hand it asks you to put back.`;
   if (window === 'block') {
     const attackers = g.cards.filter((c) => c.attacking).map((c) => permanent(c, db));
     return `Your opponent attacks with: ${attackers.join('; ')}. Declare your blocks with the block tool (an empty list for no blocks).`;
@@ -209,7 +236,10 @@ const isStr = (v: unknown): v is string => typeof v === 'string';
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
 const isIds = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
 const optInt = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null);
-const KINDS = new Set(['damage', 'life', 'destroy', 'exile', 'bounce', 'move', 'draw', 'discard', 'mill', 'counters', 'token', 'tap', 'untap', 'search']);
+const KINDS = new Set(['damage', 'life', 'destroy', 'exile', 'bounce', 'move', 'draw', 'discard', 'mill', 'counters', 'token', 'tap', 'untap', 'search', 'reveal_until', 'look']);
+const FILTERS = new Set<string>(CARD_FILTERS);
+const RESTS = new Set(['bottom_random', 'bottom', 'graveyard', 'exile']);
+const DESTINATIONS = new Set(['hand', 'battlefield', 'graveyard', 'exile', 'library_top', 'library_bottom']);
 const ZONES = new Set(['library', 'hand', 'battlefield', 'graveyard', 'exile']);
 
 function parseEffects(v: unknown): Effect[] | string {
@@ -227,6 +257,8 @@ function parseEffects(v: unknown): Effect[] | string {
       power: optInt(x.power),
       toughness: optInt(x.toughness),
       tapped: isBool(x.tapped) ? x.tapped : null,
+      filter: isStr(x.filter) && FILTERS.has(x.filter) ? (x.filter as Effect['filter']) : null,
+      rest: isStr(x.rest) && RESTS.has(x.rest) ? (x.rest as Effect['rest']) : null,
     });
   }
   return out;
@@ -264,6 +296,11 @@ export function parseAction(name: string, input: unknown): Parsed {
       const blocks = Array.isArray(x.blocks) ? x.blocks : null;
       if (!blocks || !blocks.every((b) => b && isStr(b.blocker_id) && isStr(b.attacker_id))) return missing('blocks');
       return { action: { type: 'block', blocks: blocks.map((b) => ({ blocker_id: b.blocker_id, attacker_id: b.attacker_id })), say, plan } };
+    }
+    case 'arrange': {
+      const moves = Array.isArray(x.moves) ? x.moves : null;
+      if (!moves || !moves.every((m) => m && isStr(m.card_id) && isStr(m.to) && DESTINATIONS.has(m.to))) return missing('moves');
+      return { action: { type: 'arrange', moves: moves.map((m) => ({ card_id: m.card_id, to: m.to as Destination })), say, plan } };
     }
     case 'pass':
       return { action: { type: 'pass', say, plan } };
