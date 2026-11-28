@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { landCount as countLands } from '../../lib/landCount';
 import { ensureCards } from '../../data/repo';
 import { db } from '../../data/db';
 import { cardKey, type Card } from '../../lib/scryfall';
@@ -50,7 +51,7 @@ function PoolRow({ land, onChange, onRemove }: { land: PoolLand; onChange: (max:
 
 type Phase = { kind: 'form' } | { kind: 'running'; done: number } | { kind: 'results'; result: BuildResult } | { kind: 'error'; message: string };
 
-export function ManaBuildTab({ entries, colors, owned, onDone }: { entries: ResolvedEntry[]; colors: string[]; owned?: Map<string, number>; onDone: () => void }) {
+export function ManaBuildTab({ entries, format, colors, owned, onDone }: { entries: ResolvedEntry[]; format: string; colors: string[]; owned?: Map<string, number>; onDone: () => void }) {
   const editor = useEditor();
   const worker = useRef<Worker | null>(null);
   useEffect(() => () => worker.current?.terminate(), []);
@@ -59,6 +60,7 @@ export function ManaBuildTab({ entries, colors, owned, onDone }: { entries: Reso
   const currentCount = currentLands.reduce((n, e) => n + e.quantity, 0);
   const [pool, setPool] = useState<PoolLand[]>(() => currentLands.filter((e) => !isBasicCard(e.card)).map((e) => ({ card: e.card!, max: Math.min(4, e.quantity) })));
   const [landCount, setLandCount] = useState(currentCount);
+  const typical = useMemo(() => countLands(entries, format), [entries, format]);
   const [phase, setPhase] = useState<Phase>({ kind: 'form' });
   const [note, setNote] = useState<string>();
   const poolTotal = pool.reduce((n, p) => n + p.max, 0);
@@ -165,6 +167,7 @@ export function ManaBuildTab({ entries, colors, owned, onDone }: { entries: Reso
             <span className="text-[13px] text-muted">
               {landCount === currentCount ? `same as now` : `now ${currentCount}; the main deck becomes ${spellCount + landCount} cards`}
             </span>
+            {typical && <span className="basis-full text-[13px] text-muted">{`Typical for this curve: ${typical.low}–${typical.high} lands, counting ${typical.mdfcs ? 'double-faced spells as part-lands and ' : ''}cheap ramp and card draw.`}</span>}
           </div>
           {poolTotal > landCount && <p className="m-0 text-[13px] text-warn">{`Your pool has more lands than slots, so the ${landCount} best fits are tried first.`}</p>}
           {phase.kind === 'error' && (

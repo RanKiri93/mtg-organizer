@@ -4,12 +4,35 @@ import { manaBase } from '../../lib/manaBase';
 import { castability, type Castability } from '../../lib/castability';
 import { isLand, type ResolvedEntry } from '../../lib/stats';
 import { landModel } from '../../lib/lands';
+import { landAdvice, landCount } from '../../lib/landCount';
 import { ManaCost } from '../ManaCost';
 import { Button, Panel, pct } from '../ui';
 import { ManaSuggestDialog } from './ManaSuggestDialog';
 import { COLOR_NAMES, COLOR_VARS } from './palette';
 
 const TARGET = 0.9;
+
+/** How the land count compares with what the curve asks for. */
+export function LandCountNote({ entries, format }: { entries: ResolvedEntry[]; format: string }) {
+  const c = landCount(entries, format);
+  if (!c) return null;
+  const advice = landAdvice(c);
+  const parts = [
+    `${c.lands} land${c.lands === 1 ? '' : 's'}`,
+    c.mdfcs ? `plus ${c.mdfcs} double-faced spell${c.mdfcs === 1 ? '' : 's'} with a land back (about ${(c.effective - c.lands).toFixed(1)} lands' worth)` : '',
+  ].filter(Boolean);
+  return (
+    <div className={`rounded-xl px-4 py-3 text-sm ${advice ? 'bg-warn-bg' : 'bg-ink'}`} role={advice ? 'status' : undefined}>
+      <span className={advice ? 'font-semibold text-warn' : 'font-semibold'}>{advice ?? 'Land count looks right for this curve'}</span>
+      <span className="text-soft">{` · ${parts.join(' ')}; typical is ${c.low}–${c.high}.`}</span>
+      <span className="mt-1 block text-[12px] leading-relaxed text-muted">
+        {`From Frank Karsten's 2022 formula: ${c.commander ? '31.4 + 3.13 × average mana value' : c.limited ? '(19.6 + 1.9 × average mana value) × ⅔ for 40 cards' : '19.6 + 1.9 × average mana value'}, minus about 0.28 per cheap ramp or card-draw spell (${c.accel} here). `}
+        {c.allowance ? `${c.allowance}. ` : ''}
+        {advice ? 'Treat it as a nudge, not a rule: swapping a land for a spell is your call, so the fixer below never changes how many lands you play.' : ''}
+      </span>
+    </div>
+  );
+}
 
 /** Runs the simulation off the click that changed the deck, so editing stays snappy. */
 function useCastability(entries: ResolvedEntry[], onPlay: boolean) {
@@ -187,6 +210,9 @@ export function ManaBase({ entries, format, colors, owned }: { entries: Resolved
       }
     >
       <ManaSuggestDialog entries={entries} format={format} colors={colors} owned={owned} open={suggesting} onClose={() => setSuggesting(false)} />
+      <div className="mb-6">
+        <LandCountNote entries={entries} format={format} />
+      </div>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,420px),1fr))] gap-8">
         <Sources entries={entries} />
         <Castable entries={entries} />

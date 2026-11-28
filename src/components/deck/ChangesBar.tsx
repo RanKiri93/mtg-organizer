@@ -163,6 +163,7 @@ export function ChangesBar({
             <Impact label="Keepable 7s" before={before.keepable} after={after.keepable} format={pct} better="up" />
             <Impact label="Avg. MV" before={before.avgMv} after={after.avgMv} format={(n) => n.toFixed(2)} />
             <Impact label="Lands" before={before.lands} after={after.lands} format={String} />
+            <Impact label="Flood risk" before={before.flood} after={after.flood} format={pct} better="down" />
             {priceDelta !== 0 && (
               <span className="whitespace-nowrap">
                 <span className="text-muted">Value </span>

@@ -16,6 +16,7 @@ import { Decklist } from '../components/deck/Decklist';
 import { ChangesBar, type BuyLine } from '../components/deck/ChangesBar';
 import { History } from '../components/deck/History';
 import { ManaBase } from '../components/deck/ManaBase';
+import { DeckChat } from '../components/deck/DeckChat';
 import { ExportMenu } from '../components/deck/ExportMenu';
 import { EditorProvider, useDeckEditorState, useEditorShortcuts, type HoverChange } from '../components/deck/editor';
 import { ManaRing, colorShares, deckThemeVars, useArtColor } from '../components/deck/palette';
@@ -198,7 +199,7 @@ export function DeckPage() {
 
         {ready ? (
           <>
-            <KeyStats entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} />
+            <KeyStats entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} format={deck.format} />
             <div className="flex flex-wrap gap-4">
               <CurvePanel entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} />
               <DrawSimulator entries={liveMain} />
@@ -209,6 +210,7 @@ export function DeckPage() {
             </div>
             <Decklist main={main.entries!} side={side.entries!} owned={owned} format={deck.format} colors={colors} />
             <ManaBase entries={liveMain} format={deck.format} colors={colors} owned={owned} />
+            <DeckChat deck={deck} main={liveMain} side={liveSide} owned={owned} />
             <History deck={deck} />
           </>
         ) : (

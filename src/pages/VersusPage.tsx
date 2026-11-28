@@ -39,27 +39,11 @@ import {
 } from '../lib/game/engine';
 import { applyAction, badReferences, describe, warnings, type AiAction, type Window } from '../lib/game/actions';
 import { MODELS, errorMessage, requestMove, systemPrompt, type ClaudeSettings, type Effort, type ModelId } from '../lib/game/claude';
+import { loadSettings, saveSettings } from '../lib/claudeShared';
 import { Button, Panel, fieldClass } from '../components/ui';
 import { CardSheet, GameCard, LifeBox, Row, type SheetAction } from '../components/versus/Board';
 import { Proposal, type AiStatus } from '../components/versus/Proposal';
 import { colorShares, deckThemeVars } from '../components/deck/palette';
-
-const KEY_STORAGE = 'claude-api-key';
-const SETTINGS_STORAGE = 'claude-opponent-settings';
-const read = (k: string) => {
-  try {
-    return localStorage.getItem(k);
-  } catch {
-    return null;
-  }
-};
-const write = (k: string, v: string) => {
-  try {
-    localStorage.setItem(k, v);
-  } catch {
-    /* storage blocked: the setting just won't persist */
-  }
-};
 
 /** Moves Claude may make in each kind of decision. */
 const ALLOWED: Record<Window, AiAction['type'][]> = {
@@ -68,16 +52,6 @@ const ALLOWED: Record<Window, AiAction['type'][]> = {
   respond: ['cast_spell', 'use_ability', 'pass'],
   resolve: ['arrange'],
 };
-
-function loadSettings(): ClaudeSettings {
-  let saved: Partial<ClaudeSettings> = {};
-  try {
-    saved = JSON.parse(read(SETTINGS_STORAGE) ?? '{}');
-  } catch {
-    /* ignore a corrupt value */
-  }
-  return { apiKey: read(KEY_STORAGE) ?? '', model: saved.model ?? 'claude-opus-5-5', effort: saved.effort ?? 'medium' };
-}
 
 /** Can Claude plausibly respond to a spell right now? Saves a request when it obviously can't. */
 function canRespond(g: GameState, db: CardDb): boolean {
@@ -102,8 +76,7 @@ function Setup({ deck, onStart }: { deck: Deck; onStart: (opponent: Deck, settin
   const chip = (on: boolean) => `min-h-10 cursor-pointer rounded-full border px-4 text-sm ${on ? 'border-bone bg-bone font-semibold text-ink' : 'border-line bg-transparent text-soft hover:bg-raised'}`;
 
   const start = () => {
-    write(KEY_STORAGE, settings.apiKey.trim());
-    write(SETTINGS_STORAGE, JSON.stringify({ model: settings.model, effort: settings.effort }));
+    saveSettings(settings);
     if (opponent) onStart(opponent, { ...settings, apiKey: settings.apiKey.trim() }, first === 'random' ? (Math.random() < 0.5 ? 'you' : 'ai') : first);
   };
 

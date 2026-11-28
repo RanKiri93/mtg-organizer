@@ -6,27 +6,9 @@ import type { Card } from '../scryfall';
 import { CARD_FILTERS, cardsOf, isCreature, stats, type CardDb, type GameState, type GCard } from './engine';
 import type { AiAction, Destination, Effect, Window } from './actions';
 
-export const MODELS = [
-  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'strongest play', price: { input: 4, output: 20, cacheRead: 0.2 }, fallbacks: true },
-  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', note: 'good balance', price: { input: 2, output: 10, cacheRead: 0.1 }, fallbacks: true },
-  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', note: 'fast and cheap', price: { input: 0.1, output: 0.5, cacheRead: 0.01 }, fallbacks: false },
-] as const;
-export type ModelId = (typeof MODELS)[number]['id'];
-export type Effort = 'low' | 'medium' | 'high';
+import { MODELS, costOf, type ClaudeSettings, type Usage } from '../claudeShared';
 
-export interface ClaudeSettings {
-  apiKey: string;
-  model: ModelId;
-  effort: Effort;
-}
-
-export interface Usage {
-  input: number;
-  cacheRead: number;
-  cacheWrite: number;
-  output: number;
-  cost: number;
-}
+export { MODELS, errorMessage, type ClaudeSettings, type Effort, type ModelId, type Usage } from '../claudeShared';
 
 export interface MoveResult {
   action: AiAction | null;
@@ -225,11 +207,6 @@ export function windowPrompt(g: GameState, window: Window, db: CardDb): string {
     : 'It is your second main phase, after combat. Choose your next move: play_land, cast_spell, use_ability, or pass to end your turn.';
 }
 
-function costOf(model: ModelId, u: Usage): number {
-  const p = MODELS.find((m) => m.id === model)!.price;
-  return (u.input * p.input + u.cacheWrite * p.input * 1.25 + u.cacheRead * p.cacheRead + u.output * p.output) / 1e6;
-}
-
 type Parsed = { action: AiAction } | { problem: string };
 
 const isStr = (v: unknown): v is string => typeof v === 'string';
@@ -354,14 +331,4 @@ export async function requestMove(opts: {
   if (!call || call.type !== 'tool_use') return { action: null, usage, problem: 'Claude answered without choosing a move.' };
   const parsed = parseAction(call.name, call.input);
   return 'action' in parsed ? { action: parsed.action, usage } : { action: null, usage, problem: `Claude's move didn't fit the format: ${parsed.problem}.` };
-}
-
-export function errorMessage(e: unknown): string {
-  if (e instanceof Anthropic.AuthenticationError) return 'The API key was rejected. Check it in the settings.';
-  if (e instanceof Anthropic.PermissionDeniedError) return "This API key can't use that model.";
-  if (e instanceof Anthropic.RateLimitError) return 'Rate limited by the API. Wait a moment and try again.';
-  if (e instanceof Anthropic.BadRequestError) return `The request was rejected: ${e.message}`;
-  if (e instanceof Anthropic.APIConnectionError) return "Couldn't reach the Anthropic API. Check your connection.";
-  if (e instanceof Anthropic.APIError) return `API error ${e.status}: ${e.message}`;
-  return (e as Error)?.message ?? 'Something went wrong.';
 }

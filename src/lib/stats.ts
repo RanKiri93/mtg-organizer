@@ -127,13 +127,27 @@ export interface KeyNumbers {
   avgMv: number;
   /** P(2–5 lands in the opening 7). */
   keepable: number;
+  /** P(7+ lands in the first 12 cards), see floodRisk. */
+  flood: number;
 }
 
 export function keyNumbers(entries: ResolvedEntry[]): KeyNumbers {
   const size = deckSize(entries);
   const lands = countWhere(entries, (e) => isLand(e.card));
   const keepable = size >= 7 ? landDistribution(entries).slice(2, 6).reduce((a, b) => a + b, 0) : 0;
-  return { size, lands, avgMv: averageManaValue(entries), keepable };
+  return { size, lands, avgMv: averageManaValue(entries), keepable, flood: floodRisk(entries) };
+}
+
+/** The turn the flood check looks at, and how many lands seen by then count as flooding. */
+export const FLOOD_TURN = 6;
+export const FLOOD_LANDS = 7;
+
+/** P(at least 7 lands in the first 12 cards, i.e. by turn 6 on the play): five spells or fewer to cast. */
+export function floodRisk(entries: ResolvedEntry[]): number {
+  const N = total(entries);
+  const seen = cardsSeenByTurn(FLOOD_TURN, true);
+  if (N < seen) return 0;
+  return atLeast(N, total(entries.filter((e) => isLand(e.card))), seen, FLOOD_LANDS);
 }
 
 /** Non-land counts at mana value 0 … 6 and 7+, always eight buckets (for snapshots and sparklines). */

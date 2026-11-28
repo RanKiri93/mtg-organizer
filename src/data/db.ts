@@ -7,6 +7,8 @@ import type { DeckEntry } from '../lib/parseDeck';
 import type { CardChange } from '../lib/deckDiff';
 import type { SwapPair } from '../lib/draft';
 import type { KeyNumbers } from '../lib/stats';
+import type { Lists } from '../lib/draft';
+import type Anthropic from '@anthropic-ai/sdk';
 
 export const FORMATS = ['standard', 'pioneer', 'modern', 'premodern', 'legacy', 'vintage', 'pauper', 'other'] as const;
 export type Format = (typeof FORMATS)[number];
@@ -28,7 +30,7 @@ export interface DeckRevision {
   /** One-for-one swaps made while editing, so history can show "out → in". */
   swaps?: SwapPair[];
   /** Headline numbers and mana curve (counts at MV 0…7+) of the main deck after this change. */
-  stats?: KeyNumbers & { curve: number[] };
+  stats?: Omit<KeyNumbers, 'flood'> & { flood?: number; curve: number[] };
 }
 
 export interface Deck {
@@ -59,11 +61,26 @@ export interface OwnedCard {
   updatedAt?: number;
 }
 
+/** A conversation with Claude about one deck. Kept on this device only; never synced. */
+export interface DeckChat {
+  deckId: string;
+  /** The API conversation exactly as sent and received, so it can be continued. */
+  messages: Anthropic.Beta.BetaMessageParam[];
+  /** The deck as Claude last saw it, to tell it what changed since. */
+  seen: Lists | null;
+  /** Proposals (tool call ids) the player applied. */
+  applied: string[];
+  /** Running API cost in USD. */
+  cost: number;
+  updatedAt: number;
+}
+
 class OrganizerDB extends Dexie {
   decks!: EntityTable<Deck, 'id'>;
   /** Scryfall card cache, keyed by lower-cased name (also by the name a deck used, for DFCs). */
   cards!: EntityTable<Card, 'key'>;
   collection!: EntityTable<OwnedCard, 'key'>;
+  chats!: EntityTable<DeckChat, 'deckId'>;
 
   constructor() {
     super('mtg-organizer');
@@ -72,6 +89,7 @@ class OrganizerDB extends Dexie {
       cards: 'key, oracleId',
       collection: 'key',
     });
+    this.version(2).stores({ chats: 'deckId' });
   }
 }
 

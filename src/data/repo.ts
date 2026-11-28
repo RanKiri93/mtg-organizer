@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useMemo, useState } from 'react';
-import { db, type Deck, type DeckRevision, type OwnedCard } from './db';
+import { db, type Deck, type DeckChat, type DeckRevision, type OwnedCard } from './db';
 import { diffDeck, withoutEmpty } from '../lib/deckDiff';
 import { CARD_VERSION, cardKey, fetchCardsByName, type Card } from '../lib/scryfall';
 import type { DeckEntry } from '../lib/parseDeck';
@@ -73,6 +73,7 @@ export async function saveDeckList(
 
 export async function deleteDeck(id: string) {
   await db.decks.delete(id);
+  await db.chats.delete(id);
   pushDeckDeleted(id, Date.now());
 }
 
@@ -146,6 +147,27 @@ export function useResolvedEntries(entries: DeckEntry[] | undefined) {
 
 export const useCard = (name: string | undefined) =>
   useLiveQuery(async () => (name ? await db.cards.get(cardKey(name)) : undefined), [name]);
+
+// --- Deck chat (this device only) ------------------------------------------
+
+/** `undefined` while loading, `null` when there's no conversation yet. */
+export const useDeckChat = (deckId: string) => useLiveQuery(async () => (await db.chats.get(deckId)) ?? null, [deckId]);
+
+export async function saveDeckChat(chat: DeckChat) {
+  await db.chats.put(chat);
+}
+
+export async function clearDeckChat(deckId: string) {
+  await db.chats.delete(deckId);
+}
+
+/** Cards by the names asked for (fetching any not cached); names Scryfall doesn't know are left out. */
+export async function resolveCards(names: string[]): Promise<Map<string, Card>> {
+  if (!names.length) return new Map();
+  await ensureCards(names);
+  const cards = await db.cards.bulkGet(names.map(cardKey));
+  return new Map(names.flatMap((n, i) => (cards[i] ? [[n, cards[i]!] as const] : [])));
+}
 
 // --- Collection ------------------------------------------------------------
 

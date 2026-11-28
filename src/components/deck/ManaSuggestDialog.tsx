@@ -10,6 +10,7 @@ import type { WorkerRequest } from '../../lib/suggest.worker';
 import { Button, pct } from '../ui';
 import { useEditor } from './editor';
 import { ManaBuildTab } from './ManaBuildTab';
+import { landAdvice, landCount } from '../../lib/landCount';
 
 const CATEGORIES: { id: string; label: string; query: string; hint: string }[] = [
   { id: 'fetch', label: 'Fetch lands', query: 'is:fetchland', hint: 'Arid Mesa, Wooded Foothills…' },
@@ -256,6 +257,8 @@ export function ManaSuggestDialog({ entries, format, colors, owned, open, onClos
   const [cats, setCats] = useState(DEFAULT_CATEGORIES);
   const [ownedOnly, setOwnedOnly] = useState(false);
   const needs = useMemo(() => findNeeds(entries), [entries]);
+  const count = useMemo(() => landCount(entries, format), [entries, format]);
+  const landNote = landAdvice(count);
   const [offNeeds, setOffNeeds] = useState<NeedId[]>([]);
   const lands = useMemo(() => [...new Set(entries.filter((e) => e.card && isLand(e.card)).map((e) => e.name))].sort(), [entries]);
   const [locked, setLocked] = useState<string[]>([]);
@@ -376,6 +379,11 @@ export function ManaSuggestDialog({ entries, format, colors, owned, open, onClos
             </button>
           ))}
         </div>
+        {tab === 'fix' && landNote && (
+          <p className="m-0 rounded-xl bg-warn-bg px-4 py-3 text-sm text-warn">
+            {`${landNote}. These swaps keep your land count, so ${count!.verdict === 'many' ? 'consider cutting a land or two for spells' : 'consider adding a land or two'} as well; see Mana base for the numbers.`}
+          </p>
+        )}
         {tab === 'fix' ? (
         <AnimatePresence mode="wait">
           {phase.kind === 'form' || phase.kind === 'error' ? (
@@ -425,7 +433,7 @@ export function ManaSuggestDialog({ entries, format, colors, owned, open, onClos
           )}
         </AnimatePresence>
         ) : (
-          <ManaBuildTab key={openCount} entries={entries} colors={colors} owned={owned} onDone={close} />
+          <ManaBuildTab key={openCount} entries={entries} format={format} colors={colors} owned={owned} onDone={close} />
         )}
       </div>
     </dialog>
