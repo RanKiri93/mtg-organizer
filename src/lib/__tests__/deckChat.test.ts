@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Card } from '../scryfall';
 import type { ResolvedEntry } from '../stats';
 import type { Lists } from '../draft';
-import { applyChanges, changeActions, parseChanges, readProposal, runTool, type ToolEnv } from '../deckChat/tools';
-import { deckSnapshot, deckUpdate, handoffPrompt, type DeckMeta } from '../deckChat/context';
+import { applyChanges, changeActions, parseChanges, parseGuide, parseNotes, readProposal, runTool, type ToolEnv } from '../deckChat/tools';
+import { deckSnapshot, deckUpdate, handoffPrompt, notesText, type DeckMeta } from '../deckChat/context';
 import { transcript } from '../deckChat/transcript';
 import { parseBlocks } from '../../components/Markdown';
 
@@ -100,6 +100,27 @@ describe('deck chat tools', () => {
     expect(p).toMatchObject({ id: 't1', title: 'Faster', changes: [{ name: 'Lightning Bolt', delta: -1 }] });
     expect(readProposal({ id: 't2', name: 'search_cards', input: {} })).toBeNull();
   });
+
+  it('checks proposed notes', async () => {
+    expect(parseNotes({ game_plan: '  Burn them out.  ' })).toEqual({ gamePlan: 'Burn them out.', mulligan: undefined, reason: '' });
+    expect(typeof parseNotes({ game_plan: ' ', mulligan: '' })).toBe('string');
+    expect(typeof parseNotes({ mulligan: 'x'.repeat(2000) })).toBe('string');
+    expect((await runTool(env(), 'propose_notes', {})).isError).toBe(true);
+    expect((await runTool(env(), 'propose_notes', { mulligan: 'Keep two-landers.' })).isError).toBeUndefined();
+    expect(readProposal({ id: 'n', name: 'propose_notes', input: { mulligan: 'Keep two-landers.' } })).toMatchObject({ kind: 'notes', mulligan: 'Keep two-landers.' });
+  });
+
+  it('checks a sideboard plan against the deck', async () => {
+    const l: Lists = { ...lists(), side: [{ name: 'Monastery Swiftspear', quantity: 3 }] };
+    const ok = parseGuide({ opponent: ' Control ', in: [{ name: 'monastery swiftspear', quantity: 2 }], out: [{ name: 'Goblin Guide', quantity: 2 }], notes: 'Be fast.' }, l);
+    expect(ok).toEqual({ opponent: 'Control', in: [{ name: 'Monastery Swiftspear', quantity: 2 }], out: [{ name: 'Goblin Guide', quantity: 2 }], notes: 'Be fast.' });
+    // Too many copies, a card that isn't there, unbalanced.
+    expect(parseGuide({ opponent: 'x', in: [{ name: 'Monastery Swiftspear', quantity: 4 }], out: [{ name: 'Goblin Guide', quantity: 4 }], notes: '' }, l)).toMatch(/only 3/);
+    expect(parseGuide({ opponent: 'x', in: [{ name: 'Lightning Bolt', quantity: 1 }], out: [{ name: 'Goblin Guide', quantity: 1 }], notes: '' }, l)).toMatch(/isn't in the sideboard/);
+    expect(parseGuide({ opponent: 'x', in: [{ name: 'Monastery Swiftspear', quantity: 1 }], out: [], notes: '' }, l)).toMatch(/must match/);
+    expect((await runTool(env({ lists: () => l }), 'propose_sideboard_guide', { opponent: 'Control', in: [{ name: 'Monastery Swiftspear', quantity: 1 }], out: [{ name: 'Mountain', quantity: 1 }], notes: '' })).isError).toBeUndefined();
+    expect(readProposal({ id: 'g', name: 'propose_sideboard_guide', input: { opponent: 'Control', in: [{ name: 'A', quantity: 1 }], out: [], notes: '' } })).toMatchObject({ kind: 'guide', opponent: 'Control' });
+  });
 });
 
 describe('deck chat context', () => {
@@ -120,6 +141,15 @@ describe('deck chat context', () => {
     const u = deckUpdate(meta, lists(), now.main, now.side)!;
     expect(u).toMatch(/−2 Goblin Guide \(main deck\), \+2 Monastery Swiftspear \(main deck\)/);
     expect(u).toMatch(/New cards:\n- Monastery Swiftspear/);
+  });
+
+  it('tells the chat when the notes changed', () => {
+    const before = notesText(meta);
+    expect(deckUpdate(meta, lists(), main, side, before)).toBeNull();
+    const u = deckUpdate({ ...meta, mulligan: 'Keep any two-lander.' }, lists(), main, side, before)!;
+    expect(u).toMatch(/notes changed/);
+    expect(u).toMatch(/Mulligan notes: Keep any two-lander\./);
+    expect(u).not.toMatch(/Stats now/);
   });
 
   it('builds a short handoff prompt without card text', () => {

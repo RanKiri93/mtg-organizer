@@ -48,7 +48,7 @@ describe('ChatGPT conversion', () => {
   it('groups the tools in a namespace, with a plain fallback', () => {
     const ns = toolsFor('namespace') as { type: string; tools: { name: string }[] }[];
     expect(ns[0].type).toBe('namespace');
-    expect(ns[0].tools.map((t) => t.name)).toEqual(['search_cards', 'get_cards', 'evaluate_changes', 'propose_changes']);
+    expect(ns[0].tools.map((t) => t.name)).toEqual(['search_cards', 'get_cards', 'evaluate_changes', 'propose_changes', 'propose_notes', 'propose_sideboard_guide']);
     expect((toolsFor('plain') as { type: string }[]).every((t) => t.type === 'function')).toBe(true);
   });
 

@@ -5,13 +5,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type Anthropic from '@anthropic-ai/sdk';
 import { Capacitor } from '@capacitor/core';
-import type { Deck } from '../../data/db';
-import { clearDeckChat, resolveCards, saveDeckChat, useDeckChat } from '../../data/repo';
+import type { Deck, SideboardGuide } from '../../data/db';
+import { clearDeckChat, resolveCards, saveDeckChat, updateDeck, useDeckChat } from '../../data/repo';
 import { MODELS, errorMessage, loadSettings, saveSettings, type ClaudeSettings, type Effort, type ModelId } from '../../lib/claudeShared';
-import { deckSnapshot, deckUpdate, handoffPrompt, type DeckMeta } from '../../lib/deckChat/context';
+import { deckSnapshot, deckUpdate, handoffPrompt, notesText, type DeckMeta } from '../../lib/deckChat/context';
 import { runTurn, settle } from '../../lib/deckChat/agent';
 import { bridgeStatus, chatgptErrorMessage, listKeyModels, listModels, loadOpenAISettings, runTurnChatGPT, saveOpenAISettings, signOut, startSignIn, type BridgeStatus, type ChatGPTModel } from '../../lib/deckChat/openai';
-import { applyChanges, changeActions, type Proposal, type ToolEnv } from '../../lib/deckChat/tools';
+import { applyChanges, changeActions, parseGuide, type Proposal, type ToolEnv } from '../../lib/deckChat/tools';
 import { transcript } from '../../lib/deckChat/transcript';
 import { formatChange, withoutEmpty } from '../../lib/deckDiff';
 import type { Lists } from '../../lib/draft';
@@ -44,12 +44,14 @@ const writeLocal = (k: string, v: string) => {
     /* storage blocked */
   }
 };
-const STARTERS = ["What are this deck's weak spots?", 'Is my mana base right?', 'Help me lower the curve', 'Budget upgrades under $5 a card'];
+const STARTERS = ["What are this deck's weak spots?", 'Write my game plan and mulligan notes', 'Is my mana base right?', 'Help me lower the curve', 'Budget upgrades under $5 a card'];
 const TOOL_LABELS: Record<string, string> = {
   search_cards: 'Searching cards…',
   get_cards: 'Reading card text…',
   evaluate_changes: 'Testing a change…',
   propose_changes: 'Writing up a proposal…',
+  propose_notes: 'Writing your notes…',
+  propose_sideboard_guide: 'Writing a sideboard plan…',
 };
 
 /** Longest prompt we put in a link; past this it's copied for pasting instead. */
@@ -323,21 +325,66 @@ function ChatGPTSetup({ model, onModel, onReady }: { model: string; onModel: (sl
   );
 }
 
-function ProposalCard({ p, applied, fits, onApply }: { p: Proposal; applied: boolean; fits: boolean; onApply: () => Promise<void> }) {
+const pill = (plus: boolean) => `rounded-full px-2.5 py-0.5 ${plus ? 'bg-plus-bg text-plus' : 'bg-minus-bg text-minus'}`;
+
+function NoteText({ label, text, replaces }: { label: string; text: string; replaces: boolean }) {
+  return (
+    <div className="mb-3">
+      <div className="mb-1 text-[13px] font-semibold text-soft">
+        {label}
+        {replaces && <span className="font-normal text-muted"> · replaces yours</span>}
+      </div>
+      <p className="m-0 whitespace-pre-line text-[14px] leading-relaxed">{text}</p>
+    </div>
+  );
+}
+
+function ProposalCard({ p, deck, applied, fits, onApply }: { p: Proposal; deck: Deck; applied: boolean; fits: boolean; onApply: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
+  const done = p.kind === 'changes' ? 'Applied to your unsaved changes' : p.kind === 'notes' ? 'Saved to your strategy notes' : 'Saved to your sideboard guides';
+  const replacesGuide = p.kind === 'guide' && deck.sideboardGuides.some((g) => g.opponent.trim().toLowerCase() === p.opponent.toLowerCase());
   return (
     <div className="rounded-xl border border-line bg-ink p-4">
-      <div className="mb-1 font-semibold">{p.title}</div>
-      {p.reason && <p className="m-0 mb-3 text-[13px] text-soft">{p.reason}</p>}
-      <ul className="m-0 mb-3 flex list-none flex-wrap gap-1.5 p-0 text-[13px]">
-        {p.changes.map((c, i) => (
-          <li key={i} className={`rounded-full px-2.5 py-0.5 ${c.delta > 0 ? 'bg-plus-bg text-plus' : 'bg-minus-bg text-minus'}`}>
-            {`${formatChange(c)}${c.board === 'side' ? ' (side)' : ''}`}
-          </li>
-        ))}
-      </ul>
+      {p.kind === 'changes' && (
+        <>
+          <div className="mb-1 font-semibold">{p.title}</div>
+          {p.reason && <p className="m-0 mb-3 text-[13px] text-soft">{p.reason}</p>}
+          <ul className="m-0 mb-3 flex list-none flex-wrap gap-1.5 p-0 text-[13px]">
+            {p.changes.map((c, i) => (
+              <li key={i} className={pill(c.delta > 0)}>
+                {`${formatChange(c)}${c.board === 'side' ? ' (side)' : ''}`}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {p.kind === 'notes' && (
+        <>
+          <div className="mb-1 font-semibold">Strategy notes</div>
+          {p.reason && <p className="m-0 mb-3 text-[13px] text-soft">{p.reason}</p>}
+          {p.gamePlan && <NoteText label="Game plan" text={p.gamePlan} replaces={!!deck.gamePlan.trim()} />}
+          {p.mulligan && <NoteText label="Mulligan" text={p.mulligan} replaces={!!deck.mulligan.trim()} />}
+        </>
+      )}
+      {p.kind === 'guide' && (
+        <>
+          <div className="mb-2 font-semibold">
+            {`Sideboard plan vs ${p.opponent}`}
+            {replacesGuide && <span className="text-[13px] font-normal text-muted"> · replaces yours</span>}
+          </div>
+          <ul className="m-0 mb-3 flex list-none flex-wrap gap-1.5 p-0 text-[13px]">
+            {p.in.map((e) => (
+              <li key={`in-${e.name}`} className={pill(true)}>{`+${e.quantity} ${e.name}`}</li>
+            ))}
+            {p.out.map((e) => (
+              <li key={`out-${e.name}`} className={pill(false)}>{`−${e.quantity} ${e.name}`}</li>
+            ))}
+          </ul>
+          {p.notes && <p className="m-0 mb-3 whitespace-pre-line text-[14px] leading-relaxed">{p.notes}</p>}
+        </>
+      )}
       {applied ? (
-        <span className="text-[13px] font-semibold text-plus">Applied to your unsaved changes</span>
+        <span className="text-[13px] font-semibold text-plus">{done}</span>
       ) : fits ? (
         <Button
           variant="outline"
@@ -480,7 +527,7 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
     setError(undefined);
     setInput('');
     const now = clean(editor.lists);
-    const context = !chat?.seen ? deckSnapshot(meta, main, side) : deckUpdate(meta, chat.seen, main, side);
+    const context = !chat?.seen ? deckSnapshot(meta, main, side) : deckUpdate(meta, chat.seen, main, side, chat.seenNotes);
     const userContent: Anthropic.Beta.BetaContentBlockParam[] = [...(context ? [{ type: 'text' as const, text: context }] : []), { type: 'text', text: question }];
 
     const ctrl = new AbortController();
@@ -517,6 +564,7 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
         deckId: deck.id,
         messages: reached ? settled : before,
         seen: reached ? now : (chat?.seen ?? null),
+        seenNotes: reached ? notesText(meta) : chat?.seenNotes,
         applied: chat?.applied ?? [],
         cost: (chat?.cost ?? 0) + spent,
         updatedAt: Date.now(),
@@ -529,13 +577,29 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
     }
   };
 
+  const markApplied = async (id: string) => {
+    if (chat) await saveDeckChat({ ...chat, applied: [...chat.applied, id], updatedAt: Date.now() });
+  };
+
   const apply = async (p: Proposal) => {
+    if (p.kind === 'notes') {
+      await updateDeck(deck.id, { ...(p.gamePlan ? { gamePlan: p.gamePlan } : {}), ...(p.mulligan ? { mulligan: p.mulligan } : {}) });
+      return markApplied(p.id);
+    }
+    if (p.kind === 'guide') {
+      const g = parseGuide(p, clean(editor.lists));
+      if (typeof g === 'string') return;
+      const same = deck.sideboardGuides.find((x) => x.opponent.trim().toLowerCase() === g.opponent.toLowerCase());
+      const next: SideboardGuide = { id: same?.id ?? crypto.randomUUID(), ...g };
+      await updateDeck(deck.id, { sideboardGuides: same ? deck.sideboardGuides.map((x) => (x.id === same.id ? next : x)) : [...deck.sideboardGuides, next] });
+      return markApplied(p.id);
+    }
     // Use Scryfall's spelling so the deck shows the real card.
     const found = await resolveCards(p.changes.map((c) => c.name));
     const changes = p.changes.map((c) => ({ ...c, name: found.get(c.name)?.name ?? c.name }));
     if (typeof applyChanges(clean(editor.lists), changes) === 'string') return;
     for (const a of changeActions(changes)) editor.dispatch(a);
-    if (chat) await saveDeckChat({ ...chat, applied: [...chat.applied, p.id], updatedAt: Date.now() });
+    await markApplied(p.id);
   };
 
   const submit = (e: FormEvent) => {
@@ -622,8 +686,10 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
                   </div>
                 );
               if (it.kind === 'proposal') {
-                const fits = typeof applyChanges(clean(editor.lists), it.proposal.changes) !== 'string';
-                return <ProposalCard key={i} p={it.proposal} applied={applied.has(it.proposal.id)} fits={fits} onApply={() => apply(it.proposal)} />;
+                const p = it.proposal;
+                const lists = clean(editor.lists);
+                const fits = p.kind === 'notes' || typeof (p.kind === 'guide' ? parseGuide(p, lists) : applyChanges(lists, p.changes)) !== 'string';
+                return <ProposalCard key={i} p={p} deck={deck} applied={applied.has(p.id)} fits={fits} onApply={() => apply(p)} />;
               }
               return (
                 <div key={i} className="max-w-[95%] text-[15px]">

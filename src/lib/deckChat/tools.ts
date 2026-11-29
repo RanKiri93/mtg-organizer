@@ -1,6 +1,7 @@
 // The deck chat's tools. They run in the browser on the app's own code:
 // Scryfall search, card lookup, the castability and land-count checks, and
-// proposals the player can apply to their unsaved changes.
+// proposals the player can apply: card changes (to their unsaved edits),
+// strategy notes, and sideboard plans.
 import type Anthropic from '@anthropic-ai/sdk';
 import type { DeckEntry } from '../parseDeck';
 import { adjust, withoutEmpty, type Board, type CardChange } from '../deckDiff';
@@ -27,6 +28,21 @@ const CHANGES_SCHEMA = {
     additionalProperties: false,
   },
 } as const;
+
+const GUIDE_LINES = (description: string) =>
+  ({
+    type: 'array',
+    description,
+    items: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'Exact card name as the decklist has it.' }, quantity: { type: 'integer', minimum: 1 } },
+      required: ['name', 'quantity'],
+      additionalProperties: false,
+    },
+  }) as const;
+
+/** Longest note we accept from the model, in characters. */
+export const MAX_NOTE = 1500;
 
 export const TOOL_DEFS: Anthropic.Beta.BetaTool[] = [
   {
@@ -72,6 +88,38 @@ export const TOOL_DEFS: Anthropic.Beta.BetaTool[] = [
         changes: CHANGES_SCHEMA,
       },
       required: ['title', 'reason', 'changes'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'propose_notes',
+    description:
+      "Offer to fill in the deck's strategy notes: the Game plan and/or Mulligan fields. The player sees the text with an Apply button that replaces what's in that field now. Write in the player's voice, as notes to themselves: specific to this list (name the key cards), practical, a short paragraph or a few lines each, plain text without Markdown. Base it on the cards and the app's numbers. If they already have notes, keep what still holds unless they asked for a rewrite. Don't repeat the text in your reply.",
+    eager_input_streaming: true,
+    input_schema: {
+      type: 'object',
+      properties: {
+        game_plan: { type: 'string', description: 'How the deck wins: its role, key cards and turns, what to dig for, what to play around.' },
+        mulligan: { type: 'string', description: 'Which seven-card hands to keep and which to send back, on the play and on the draw, and what to bottom after a mulligan.' },
+        reason: { type: 'string', description: 'Optional, one sentence: what you based it on or what changed from their notes.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'propose_sideboard_guide',
+    description:
+      "Offer a sideboard plan for one matchup, which the player can save to the deck's sideboard guides with an Apply button (it replaces an existing plan for the same opponent). IN cards come from the current sideboard and OUT cards from the current main deck, with no more copies than the deck has, and the counts must balance so the deck stays the same size. Add short notes on how the matchup plays. Don't repeat the plan in your reply.",
+    eager_input_streaming: true,
+    input_schema: {
+      type: 'object',
+      properties: {
+        opponent: { type: 'string', description: 'The matchup, e.g. "Mono-Red Aggro" or "Control".' },
+        in: GUIDE_LINES('Cards to bring in from the sideboard.'),
+        out: GUIDE_LINES('Cards to take out of the main deck.'),
+        notes: { type: 'string', description: 'How to play the matchup after siding, in a few lines of plain text.' },
+      },
+      required: ['opponent', 'in', 'out', 'notes'],
       additionalProperties: false,
     },
   },
@@ -131,6 +179,54 @@ export function changeActions(changes: CardChange[]): DraftAction[] {
     for (const name of ins.slice(pairs)) actions.push({ type: 'adjust', name, board, delta: 1 });
   }
   return actions;
+}
+
+/** Strategy notes from model output, trimmed. A string says what's wrong. */
+export function parseNotes(input: Record<string, unknown>): { gamePlan?: string; mulligan?: string; reason: string } | string {
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const gamePlan = text(input.game_plan);
+  const mulligan = text(input.mulligan);
+  if (!gamePlan && !mulligan) return 'give game_plan, mulligan or both';
+  if ((gamePlan?.length ?? 0) > MAX_NOTE || (mulligan?.length ?? 0) > MAX_NOTE) return `keep each note under ${MAX_NOTE} characters`;
+  return { gamePlan, mulligan, reason: text(input.reason) ?? '' };
+}
+
+export interface GuideDraft {
+  opponent: string;
+  in: DeckEntry[];
+  out: DeckEntry[];
+  notes: string;
+}
+
+/**
+ * A sideboard plan from model output, checked against the deck: IN from the
+ * sideboard, OUT from the main deck, within the copies there are, balanced.
+ * Names are matched without regard to case and given the deck's spelling.
+ */
+export function parseGuide(input: Record<string, unknown>, lists: Lists): GuideDraft | string {
+  if (!isStr(input.opponent)) return 'opponent is required';
+  const read = (v: unknown, pool: DeckEntry[], where: string): DeckEntry[] | string => {
+    if (!Array.isArray(v)) return `${where === 'sideboard' ? 'in' : 'out'} must be a list`;
+    const out = new Map<string, number>();
+    for (const l of v) {
+      if (!isObj(l) || !isStr(l.name) || !Number.isInteger(l.quantity) || (l.quantity as number) < 1) return `each line needs a name and a quantity of at least 1; got ${JSON.stringify(l)}`;
+      const entry = pool.find((e) => e.name.toLowerCase() === (l.name as string).trim().toLowerCase());
+      if (!entry) return `${l.name} isn't in the ${where}`;
+      out.set(entry.name, (out.get(entry.name) ?? 0) + (l.quantity as number));
+      if (out.get(entry.name)! > entry.quantity) return `the ${where} has only ${entry.quantity} ${entry.name}`;
+    }
+    return [...out].map(([name, quantity]) => ({ name, quantity })).sort((a, b) => a.name.localeCompare(b.name));
+  };
+  const ins = read(input.in, lists.side, 'sideboard');
+  if (typeof ins === 'string') return ins;
+  const outs = read(input.out, lists.main, 'main deck');
+  if (typeof outs === 'string') return outs;
+  if (!ins.length && !outs.length) return 'a plan needs at least one card in or out';
+  const n = (es: DeckEntry[]) => es.reduce((s, e) => s + e.quantity, 0);
+  if (n(ins) !== n(outs)) return `${n(ins)} in but ${n(outs)} out: the counts must match so the deck stays the same size`;
+  const notes = typeof input.notes === 'string' ? input.notes.trim() : '';
+  if (notes.length > MAX_NOTE) return `keep the notes under ${MAX_NOTE} characters`;
+  return { opponent: input.opponent.trim(), in: ins, out: outs, notes };
 }
 
 /** Fix the names in a set of changes to Scryfall's spelling; reports any it can't find. */
@@ -232,22 +328,46 @@ export async function runTool(env: ToolEnv, name: string, input: unknown): Promi
       if (typeof after === 'string') return { content: after, isError: true };
       return { content: 'Shown to the player with an Apply button. They decide whether to apply it.' };
     }
+    case 'propose_notes': {
+      const notes = parseNotes(input);
+      return typeof notes === 'string' ? { content: notes, isError: true } : { content: 'Shown to the player with an Apply button. They decide whether to use it.' };
+    }
+    case 'propose_sideboard_guide': {
+      const guide = parseGuide(input, env.lists());
+      return typeof guide === 'string' ? { content: guide, isError: true } : { content: 'Shown to the player with an Apply button. They decide whether to save it.' };
+    }
     default:
       return { content: `There is no tool called ${name}.`, isError: true };
   }
 }
 
 /** A proposal as the UI shows it, read back from the model's tool call. */
-export interface Proposal {
-  id: string;
-  title: string;
-  reason: string;
-  changes: CardChange[];
-}
+export type Proposal =
+  | { kind: 'changes'; id: string; title: string; reason: string; changes: CardChange[] }
+  | { kind: 'notes'; id: string; reason: string; gamePlan?: string; mulligan?: string }
+  | { kind: 'guide'; id: string; opponent: string; in: DeckEntry[]; out: DeckEntry[]; notes: string };
 
+const PROPOSAL_TOOLS = new Set(['propose_changes', 'propose_notes', 'propose_sideboard_guide']);
+
+/**
+ * Reads a proposal back from a tool call. A sideboard plan isn't checked
+ * against the deck here: the deck may have changed since, so that's done
+ * when it's shown and applied.
+ */
 export function readProposal(block: { id: string; name: string; input: unknown }): Proposal | null {
-  if (block.name !== 'propose_changes' || !isObj(block.input)) return null;
-  const changes = parseChanges(block.input.changes);
-  if (typeof changes === 'string' || !isStr(block.input.title)) return null;
-  return { id: block.id, title: block.input.title, reason: isStr(block.input.reason) ? block.input.reason : '', changes };
+  if (!PROPOSAL_TOOLS.has(block.name) || !isObj(block.input)) return null;
+  const input = block.input;
+  if (block.name === 'propose_notes') {
+    const n = parseNotes(input);
+    return typeof n === 'string' ? null : { kind: 'notes', id: block.id, ...n };
+  }
+  if (block.name === 'propose_sideboard_guide') {
+    if (!isStr(input.opponent)) return null;
+    const lines = (v: unknown) =>
+      Array.isArray(v) ? v.filter((l) => isObj(l) && isStr(l.name) && Number.isInteger(l.quantity)).map((l) => ({ name: String(l.name).trim(), quantity: l.quantity as number })) : [];
+    return { kind: 'guide', id: block.id, opponent: input.opponent.trim(), in: lines(input.in), out: lines(input.out), notes: typeof input.notes === 'string' ? input.notes.trim() : '' };
+  }
+  const changes = parseChanges(input.changes);
+  if (typeof changes === 'string' || !isStr(input.title)) return null;
+  return { kind: 'changes', id: block.id, title: input.title, reason: isStr(input.reason) ? input.reason : '', changes };
 }

@@ -84,6 +84,8 @@ export interface DeckChat {
   messages: Anthropic.Beta.BetaMessageParam[];
   /** The deck as Claude last saw it, to tell it what changed since. */
   seen: Lists | null;
+  /** The notes (game plan, mulligan, sideboard plans) as last sent, likewise. Missing on older chats. */
+  seenNotes?: string;
   /** Proposals (tool call ids) the player applied. */
   applied: string[];
   /** Running API cost in USD. */

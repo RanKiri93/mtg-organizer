@@ -42,7 +42,8 @@ function listText(entries: ResolvedEntry[], withText: boolean): string {
     .join('\n');
 }
 
-function notesText(meta: DeckMeta): string {
+/** The deck's notes as the chat sees them. Also kept with the chat, to tell it when they change. */
+export function notesText(meta: DeckMeta): string {
   const out: string[] = [];
   if (meta.archetype) out.push(`Archetype: ${meta.archetype}`);
   if (meta.description) out.push(`Description: ${meta.description}`);
@@ -104,16 +105,25 @@ export function deckSnapshot(meta: DeckMeta, main: ResolvedEntry[], side: Resolv
     .join('\n\n');
 }
 
-/** What changed since the last message, with card text for anything new and fresh stats. null when nothing did. */
+/**
+ * What changed since the last message: card changes with text for anything
+ * new and fresh stats, and the notes when they changed (`notesBefore` is the
+ * notes as last sent; undefined skips that check). null when nothing did.
+ */
 export function deckUpdate(
   meta: DeckMeta,
   before: { main: DeckEntry[]; side: DeckEntry[] },
   main: ResolvedEntry[],
   side: ResolvedEntry[],
+  notesBefore?: string,
 ): string | null {
   const now = { main: main.filter((e) => e.quantity > 0), side: side.filter((e) => e.quantity > 0) };
   const changes = diffDeck(before, now);
-  if (!changes.length) return null;
+  const notes = notesText(meta);
+  const notesChanged = notesBefore !== undefined && notesBefore !== notes;
+  if (!changes.length && !notesChanged) return null;
+  const notesLine = notesChanged ? `The player's notes changed (they may have applied one of your proposals). Notes now:\n${notes || 'none.'}` : '';
+  if (!changes.length) return ['<deck_update>', notesLine, '</deck_update>'].join('\n');
   const known = new Set([...before.main, ...before.side].map((e) => e.name));
   const cards = new Map([...main, ...side].map((e) => [e.name, e.card]));
   const label = (b: Board) => (b === 'main' ? 'main deck' : 'sideboard');
@@ -122,6 +132,7 @@ export function deckUpdate(
     '<deck_update>',
     `The player changed the deck since the last message (unsaved edits count): ${changes.map((c) => `${c.delta > 0 ? '+' : '−'}${Math.abs(c.delta)} ${c.name} (${label(c.board)})`).join(', ')}.`,
     added.length ? `New cards:\n${added.map((n) => `- ${cardLine(1, n, cards.get(n)).replace(/^1 /, '')}`).join('\n')}` : '',
+    notesLine,
     `Stats now:\n${statsText(main, meta.format)}`,
     '</deck_update>',
   ]
