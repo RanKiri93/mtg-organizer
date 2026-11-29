@@ -18,6 +18,8 @@ export interface Card {
   colorIdentity: string[];
   artCrop?: string;
   image?: string;
+  /** The back face, for double-faced cards that have one (transform, modal double-faced). */
+  backImage?: string;
   artist?: string;
   priceUsd?: number;
   /** Cardmarket's price in euros, as Scryfall reports it. */
@@ -35,7 +37,7 @@ export interface Card {
 }
 
 /** Bump when Card gains fields, so cached cards get refetched. */
-export const CARD_VERSION = 3;
+export const CARD_VERSION = 4;
 
 interface ScryfallFace {
   name: string;
@@ -90,6 +92,8 @@ function toCard(c: ScryfallCard): Card {
     colorIdentity: c.color_identity,
     artCrop: images?.art_crop,
     image: images?.normal,
+    // Split and adventure cards share one picture (top-level image_uris); only true double-faced cards have a second.
+    backImage: c.image_uris ? undefined : faces[1]?.image_uris?.normal,
     artist: c.artist ?? front?.artist,
     priceUsd: c.prices.usd ? Number(c.prices.usd) : undefined,
     priceEur: c.prices.eur ? Number(c.prices.eur) : undefined,
