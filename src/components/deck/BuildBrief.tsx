@@ -1,11 +1,12 @@
 // The brief of a deck being built from scratch, shown at the top of its page:
-// the concept, colours and budget, what the deck costs so far, and a way to
-// call it finished.
+// the concept, colours and budget, what the deck costs so far, its slots, and
+// a way to call it finished.
 import { updateDeck } from '../../data/repo';
 import type { Deck } from '../../data/db';
 import type { ResolvedEntry } from '../../lib/stats';
 import { deckCost } from '../../lib/buildPlan';
 import { Button, Panel } from '../ui';
+import { BuildSlots } from './BuildSlots';
 
 const COLOR_NAMES: Record<string, string> = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
 const usd = (n: number) => `$${n.toFixed(2)}`;
@@ -68,6 +69,7 @@ export function BuildBrief({ deck, main, side, owned }: { deck: Deck; main: Reso
           {brief.budgetTotal === undefined && brief.budgetPerCard === undefined && <p className="m-0 text-[13px] text-muted">No budget set.</p>}
         </div>
       </div>
+      <BuildSlots deck={deck} brief={brief} main={main} />
     </Panel>
   );
 }

@@ -8,6 +8,7 @@ import type { CardChange } from '../lib/deckDiff';
 import type { SwapPair } from '../lib/draft';
 import type { KeyNumbers } from '../lib/stats';
 import type { Lists } from '../lib/draft';
+import type { SlotKey } from '../lib/buildPlan';
 import type Anthropic from '@anthropic-ai/sdk';
 
 export const FORMATS = ['standard', 'pioneer', 'modern', 'premodern', 'legacy', 'vintage', 'pauper', 'other'] as const;
@@ -45,6 +46,10 @@ export interface DeckBrief {
   budgetPerCard?: number;
   /** Count copies the player already owns as free. */
   ownedFree: boolean;
+  /** How many cards each slot should get; missing slots use the defaults. */
+  targets?: Partial<Record<SlotKey, number>>;
+  /** Cards the player moved to another slot than the app guessed, by name. */
+  placed?: Record<string, SlotKey>;
 }
 
 export interface Deck {
