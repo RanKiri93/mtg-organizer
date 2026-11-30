@@ -1,17 +1,19 @@
 // The brief of a deck being built from scratch, shown at the top of its page:
 // the concept, colours and budget, what the deck costs so far, its slots, and
 // a way to call it finished.
-import { updateDeck } from '../../data/repo';
+import { useState } from 'react';
 import type { Deck } from '../../data/db';
 import type { ResolvedEntry } from '../../lib/stats';
 import { deckCost } from '../../lib/buildPlan';
 import { Button, Panel } from '../ui';
 import { BuildSlots } from './BuildSlots';
+import { BuildFinish } from './BuildFinish';
 
 const COLOR_NAMES: Record<string, string> = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green' };
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
-export function BuildBrief({ deck, main, side, owned }: { deck: Deck; main: ResolvedEntry[]; side: ResolvedEntry[]; owned?: Map<string, number> }) {
+export function BuildBrief({ deck, main, side, owned, dirty }: { deck: Deck; main: ResolvedEntry[]; side: ResolvedEntry[]; owned?: Map<string, number>; dirty: boolean }) {
+  const [finishing, setFinishing] = useState(false);
   const brief = deck.brief;
   if (!brief || deck.status !== 'building') return null;
   const mainCount = main.reduce((n, e) => n + e.quantity, 0);
@@ -19,18 +21,15 @@ export function BuildBrief({ deck, main, side, owned }: { deck: Deck; main: Reso
   const over = brief.budgetTotal !== undefined && cost > brief.budgetTotal;
   const share = brief.budgetTotal ? Math.min(1, cost / brief.budgetTotal) : 0;
 
-  const finish = () => {
-    if (mainCount < 60 && !confirm(`The main deck has ${mainCount} cards. Mark it as done anyway?`)) return;
-    updateDeck(deck.id, { status: undefined });
-  };
-
   return (
     <Panel
       title="Building this deck"
       action={
-        <Button variant="outline" onClick={finish}>
-          Mark as done
-        </Button>
+        !finishing && (
+          <Button variant="outline" onClick={() => setFinishing(true)}>
+            Finish…
+          </Button>
+        )
       }
     >
       <div className="grid gap-5 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -69,7 +68,11 @@ export function BuildBrief({ deck, main, side, owned }: { deck: Deck; main: Reso
           {brief.budgetTotal === undefined && brief.budgetPerCard === undefined && <p className="m-0 text-[13px] text-muted">No budget set.</p>}
         </div>
       </div>
-      <BuildSlots deck={deck} brief={brief} main={main} />
+      {finishing ? (
+        <BuildFinish deck={deck} brief={brief} main={main} side={side} owned={owned} dirty={dirty} onCancel={() => setFinishing(false)} />
+      ) : (
+        <BuildSlots deck={deck} brief={brief} main={main} />
+      )}
     </Panel>
   );
 }

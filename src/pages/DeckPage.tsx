@@ -214,7 +214,7 @@ export function DeckPage() {
 
         {ready ? (
           <>
-            <BuildBrief deck={deck} main={liveMain} side={liveSide} owned={owned} />
+            <BuildBrief deck={deck} main={liveMain} side={liveSide} owned={owned} dirty={dirty} />
             <KeyStats entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} format={deck.format} />
             <div className="flex flex-wrap gap-4">
               <CurvePanel entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} />
