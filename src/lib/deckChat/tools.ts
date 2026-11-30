@@ -13,6 +13,8 @@ import { manaBase } from '../manaBase';
 import { keyNumbers, type ResolvedEntry } from '../stats';
 import { cardKey, type Card } from '../scryfall';
 import { cardLine } from './context';
+import type { DeckBrief } from '../../data/db';
+import { SLOTS, SLOT_NAMES, deckCost, fillSlots, type SlotKey } from '../buildPlan';
 
 const CHANGES_SCHEMA = {
   type: 'array',
@@ -123,6 +125,43 @@ export const TOOL_DEFS: Anthropic.Beta.BetaTool[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'propose_directions',
+    description:
+      "Only for a deck being built from scratch (the deck block has a <brief>). Offer two or three distinct ways to build the player's concept within their format and budget, before filling the deck. Each has a short title, a summary of how it plays, its key cards (real cards you found with search_cards), a rough cost of the cards to buy, its colours, and slot targets that add up to the deck size. The player picks one with a button, which sets the deck's colours and slot targets. Don't repeat the directions in your reply.",
+    eager_input_streaming: true,
+    input_schema: {
+      type: 'object',
+      properties: {
+        directions: {
+          type: 'array',
+          minItems: 2,
+          maxItems: 3,
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: 'A few words, e.g. "Prowess burn".' },
+              summary: { type: 'string', description: 'Two or three sentences: how it wins, its strengths, the trade-off.' },
+              key_cards: { type: 'array', items: { type: 'string' }, description: 'Four to eight exact card names that define it.' },
+              estimated_cost: { type: 'number', description: 'Rough dollar cost of the cards the player would need to buy.' },
+              colors: { type: 'array', items: { type: 'string', enum: ['W', 'U', 'B', 'R', 'G'] } },
+              targets: {
+                type: 'object',
+                description: 'Cards per slot for the main deck.',
+                properties: Object.fromEntries(SLOTS.map((k) => [k, { type: 'integer', minimum: 0 }])),
+                required: [...SLOTS],
+                additionalProperties: false,
+              },
+            },
+            required: ['title', 'summary', 'key_cards', 'estimated_cost', 'colors', 'targets'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['directions'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /** What a tool needs from the app. Injected so the tools stay testable. */
@@ -134,6 +173,8 @@ export interface ToolEnv {
   resolve: (names: string[]) => Promise<Map<string, Card>>;
   search: (query: string) => Promise<Card[]>;
   owned?: Map<string, number>;
+  /** The brief, while the deck is being built from scratch. */
+  brief?: DeckBrief;
 }
 
 export interface ToolOutcome {
@@ -152,6 +193,35 @@ export function parseChanges(v: unknown): CardChange[] | string {
     if (!isObj(c) || !isStr(c.name) || (c.board !== 'main' && c.board !== 'side') || !Number.isInteger(c.delta) || c.delta === 0)
       return `each change needs a name, a board ("main" or "side") and a non-zero whole-number delta; got ${JSON.stringify(c)}`;
     out.push({ name: c.name.trim(), board: c.board as Board, delta: c.delta as number });
+  }
+  return out;
+}
+
+export interface Direction {
+  title: string;
+  summary: string;
+  keyCards: string[];
+  cost?: number;
+  colors: string[];
+  targets?: Record<SlotKey, number>;
+}
+
+/** Directions from model output. A string says what's wrong. */
+export function parseDirections(v: unknown): Direction[] | string {
+  if (!Array.isArray(v) || v.length < 2 || v.length > 3) return 'give two or three directions';
+  const out: Direction[] = [];
+  for (const d of v) {
+    if (!isObj(d) || !isStr(d.title) || !isStr(d.summary)) return `each direction needs a title and a summary; got ${JSON.stringify(d)}`;
+    const keyCards = Array.isArray(d.key_cards) ? d.key_cards.filter(isStr).map((s) => s.trim()) : [];
+    const colors = Array.isArray(d.colors) ? [...new Set(d.colors.filter((c): c is string => isStr(c) && 'WUBRG'.includes(c)))].sort((a, b) => 'WUBRG'.indexOf(a) - 'WUBRG'.indexOf(b)) : [];
+    let targets: Record<SlotKey, number> | undefined;
+    if (isObj(d.targets)) {
+      const t = d.targets;
+      if (!SLOTS.every((k) => Number.isInteger(t[k]) && (t[k] as number) >= 0)) return `targets need a whole number of at least 0 for each of ${SLOTS.join(', ')}`;
+      targets = Object.fromEntries(SLOTS.map((k) => [k, t[k] as number])) as Record<SlotKey, number>;
+    }
+    const cost = typeof d.estimated_cost === 'number' && Number.isFinite(d.estimated_cost) && d.estimated_cost >= 0 ? d.estimated_cost : undefined;
+    out.push({ title: d.title.trim(), summary: d.summary.trim(), keyCards, cost, colors, targets });
   }
   return out;
 }
@@ -271,6 +341,18 @@ export async function evaluate(env: ToolEnv, changes: CardChange[]): Promise<Too
     .slice(0, 12)
     .map(({ r, before }) => `${r.name} ${r.cost} turn ${r.turn}: ${before === undefined ? `new, ${pct(r.onCurve)}` : `${pct(before)} → ${pct(r.onCurve)}`}`);
   const issues = problems(checkDeck(a.main, a.side, env.format)).map((c) => c.text);
+  const brief = env.brief;
+  const building: string[] = [];
+  if (brief) {
+    const usd = (n: number) => `$${n.toFixed(2)}`;
+    const cost = (l: { main: ResolvedEntry[]; side: ResolvedEntry[] }) => usd(deckCost([...l.main, ...l.side], env.owned, brief.ownedFree).cost);
+    const slots = (m: ResolvedEntry[]) => new Map(fillSlots(m, brief.targets, brief.placed).map((f) => [f.key, f]));
+    const sb = slots(b.main), sa = slots(a.main);
+    building.push(
+      `${row('Cost of cards to buy', cost(b), cost(a))}${brief.budgetTotal !== undefined ? ` (budget ${usd(brief.budgetTotal)})` : ''}`,
+      `Slots (now/target): ${SLOTS.map((k) => `${SLOT_NAMES[k]} ${sb.get(k)!.count === sa.get(k)!.count ? sa.get(k)!.count : `${sb.get(k)!.count} → ${sa.get(k)!.count}`}/${sa.get(k)!.target}`).join(', ')}`,
+    );
+  }
 
   return {
     content: [
@@ -284,6 +366,7 @@ export async function evaluate(env: ToolEnv, changes: CardChange[]): Promise<Too
       row('Colored sources (have/want)', src(b.main), src(a.main)),
       `Castable on curve, changed or below 90%: ${notable.length ? notable.join('; ') : 'nothing notable'}.`,
       `Format and deck problems after the change: ${issues.length ? issues.join('; ') : 'none'}.`,
+      ...building,
     ].join('\n'),
   };
 }
@@ -294,8 +377,10 @@ export async function runTool(env: ToolEnv, name: string, input: unknown): Promi
     case 'search_cards': {
       if (!isStr(input.query)) return { content: 'query must be a non-empty string', isError: true };
       const legal = env.format !== 'other' && !/\b(f|format|legal):/i.test(input.query) ? ` f:${env.format}` : '';
-      const cards = (await env.search(`(${input.query})${legal}`)).slice(0, 20);
-      if (!cards.length) return { content: `No cards match \`${input.query}${legal}\`.` };
+      const limit = env.brief?.budgetPerCard;
+      const cheap = limit !== undefined && !/\b(usd|eur|tix)[<>=:]/i.test(input.query) ? ` usd<=${limit}` : '';
+      const cards = (await env.search(`(${input.query})${legal}${cheap}`)).slice(0, 20);
+      if (!cards.length) return { content: `No cards match \`${input.query}${legal}${cheap}\`.` };
       return {
         content: cards
           .map((c) => {
@@ -336,6 +421,13 @@ export async function runTool(env: ToolEnv, name: string, input: unknown): Promi
       const guide = parseGuide(input, env.lists());
       return typeof guide === 'string' ? { content: guide, isError: true } : { content: 'Shown to the player with an Apply button. They decide whether to save it.' };
     }
+    case 'propose_directions': {
+      if (!env.brief) return { content: 'This deck isn\'t being built from scratch; propose changes instead.', isError: true };
+      const directions = parseDirections(input.directions);
+      return typeof directions === 'string'
+        ? { content: directions, isError: true }
+        : { content: 'Shown to the player with a button on each direction. Wait for them to pick one before filling the deck.' };
+    }
     default:
       return { content: `There is no tool called ${name}.`, isError: true };
   }
@@ -345,9 +437,10 @@ export async function runTool(env: ToolEnv, name: string, input: unknown): Promi
 export type Proposal =
   | { kind: 'changes'; id: string; title: string; reason: string; changes: CardChange[] }
   | { kind: 'notes'; id: string; reason: string; gamePlan?: string; mulligan?: string }
-  | { kind: 'guide'; id: string; opponent: string; in: DeckEntry[]; out: DeckEntry[]; notes: string };
+  | { kind: 'guide'; id: string; opponent: string; in: DeckEntry[]; out: DeckEntry[]; notes: string }
+  | { kind: 'directions'; id: string; directions: Direction[] };
 
-const PROPOSAL_TOOLS = new Set(['propose_changes', 'propose_notes', 'propose_sideboard_guide']);
+const PROPOSAL_TOOLS = new Set(['propose_changes', 'propose_notes', 'propose_sideboard_guide', 'propose_directions']);
 
 /**
  * Reads a proposal back from a tool call. A sideboard plan isn't checked
@@ -360,6 +453,10 @@ export function readProposal(block: { id: string; name: string; input: unknown }
   if (block.name === 'propose_notes') {
     const n = parseNotes(input);
     return typeof n === 'string' ? null : { kind: 'notes', id: block.id, ...n };
+  }
+  if (block.name === 'propose_directions') {
+    const d = parseDirections(input.directions);
+    return typeof d === 'string' ? null : { kind: 'directions', id: block.id, directions: d };
   }
   if (block.name === 'propose_sideboard_guide') {
     if (!isStr(input.opponent)) return null;

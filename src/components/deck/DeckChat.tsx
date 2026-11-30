@@ -12,12 +12,13 @@ import { deckSnapshot, deckUpdate, handoffPrompt, notesText, type DeckMeta } fro
 import { runTurn, settle } from '../../lib/deckChat/agent';
 import { bridgeStatus, chatgptErrorMessage, listKeyModels, listModels, loadOpenAISettings, runTurnChatGPT, saveOpenAISettings, signOut, startSignIn, type BridgeStatus, type ChatGPTModel } from '../../lib/deckChat/openai';
 import { applyChanges, changeActions, parseGuide, type Proposal, type ToolEnv } from '../../lib/deckChat/tools';
+import { SLOTS, SLOT_NAMES } from '../../lib/buildPlan';
 import { transcript } from '../../lib/deckChat/transcript';
 import { formatChange, withoutEmpty } from '../../lib/deckDiff';
 import type { Lists } from '../../lib/draft';
 import { searchCards } from '../../lib/scryfall';
 import type { ResolvedEntry } from '../../lib/stats';
-import { Markdown } from '../Markdown';
+import { CardName, Markdown } from '../Markdown';
 import { Button, fieldClass } from '../ui';
 import { useEditor } from './editor';
 
@@ -45,6 +46,14 @@ const writeLocal = (k: string, v: string) => {
   }
 };
 const STARTERS = ["What are this deck's weak spots?", 'Write my game plan and mulligan notes', 'Is my mana base right?', 'Help me lower the curve', 'Budget upgrades under $5 a card'];
+
+/** Quick requests for a deck being built from scratch. Drafting the whole deck takes many steps, so it gets more. */
+const BUILD_ACTIONS: { label: string; text: string; maxSteps?: number }[] = [
+  { label: 'Suggest directions', text: 'Suggest two or three directions for this deck.' },
+  { label: 'Fill the next slot', text: 'Fill the next slot that is short of its target.' },
+  { label: 'Draft the rest', text: "Draft the rest of the deck for me: one proposal per slot that's short of its target, lands last.", maxSteps: 40 },
+  { label: 'Get under budget', text: 'How do I get this deck under budget?' },
+];
 const TOOL_LABELS: Record<string, string> = {
   search_cards: 'Searching cards…',
   get_cards: 'Reading card text…',
@@ -52,6 +61,7 @@ const TOOL_LABELS: Record<string, string> = {
   propose_changes: 'Writing up a proposal…',
   propose_notes: 'Writing your notes…',
   propose_sideboard_guide: 'Writing a sideboard plan…',
+  propose_directions: 'Writing up directions…',
 };
 
 /** Longest prompt we put in a link; past this it's copied for pasting instead. */
@@ -408,6 +418,46 @@ function ProposalCard({ p, deck, applied, fits, onApply }: { p: Proposal; deck: 
   );
 }
 
+type DirectionsProposal = Extract<Proposal, { kind: 'directions' }>;
+
+function DirectionsCard({ p, chosen, disabled, onChoose }: { p: DirectionsProposal; chosen: number | null; disabled: boolean; onChoose: (i: number) => void }) {
+  return (
+    <div className="flex flex-col gap-2">
+      {p.directions.map((d, i) => (
+        <div key={i} className={`rounded-xl border bg-ink p-4 ${chosen === i ? 'border-bone' : 'border-line'} ${chosen !== null && chosen !== i ? 'opacity-60' : ''}`}>
+          <div className="mb-1 flex items-baseline justify-between gap-3">
+            <span className="flex items-center gap-2 font-semibold">
+              {d.title}
+              {d.colors.map((c) => (
+                <span key={c} className="size-3 rounded-full" style={{ background: `var(--color-mana-${c.toLowerCase()})` }} aria-hidden="true" />
+              ))}
+            </span>
+            {d.cost !== undefined && <span className="whitespace-nowrap text-[13px] tabular-nums text-muted">{`≈ $${Math.round(d.cost)}`}</span>}
+          </div>
+          <p className="m-0 mb-2 text-[13px] text-soft">{d.summary}</p>
+          {d.keyCards.length > 0 && (
+            <p className="m-0 mb-3 text-[13px] leading-relaxed">
+              {d.keyCards.map((n, j) => (
+                <span key={n}>
+                  {j ? ', ' : ''}
+                  <CardName name={n} />
+                </span>
+              ))}
+            </p>
+          )}
+          {chosen === i ? (
+            <span className="text-[13px] font-semibold text-plus">Chosen</span>
+          ) : chosen === null ? (
+            <Button variant="outline" className="min-h-9 px-4 text-[13px]" disabled={disabled} onClick={() => onChoose(i)}>
+              Go with this
+            </Button>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Handoff({ meta, main, side }: { meta: DeckMeta; main: ResolvedEntry[]; side: ResolvedEntry[] }) {
   const [note, setNote] = useState<string>();
   const open = async (h: (typeof HANDOFFS)[number]) => {
@@ -484,6 +534,9 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
   const items = useMemo(() => transcript(messages), [messages]);
   const running = live !== null;
   const applied = new Set(chat?.applied ?? []);
+  const building = deck.status === 'building' && !!deck.brief;
+  // Card proposals not applied yet, for "Add all" while building.
+  const pending = items.flatMap((it) => (it.kind === 'proposal' && it.proposal.kind === 'changes' && !applied.has(it.proposal.id) ? [it.proposal] : []));
 
   useEffect(() => {
     const el = scroller.current;
@@ -511,9 +564,10 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
     resolve: resolveCards,
     search: (q) => searchCards(q),
     owned,
+    brief: building ? deck.brief : undefined,
   };
 
-  const send = async (text: string) => {
+  const send = async (text: string, opts: { maxSteps?: number; applied?: string[] } = {}) => {
     const question = text.trim();
     if (!question || running || chat === undefined) return;
     if (provider === 'claude' && !settings.apiKey) {
@@ -527,7 +581,7 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
     setError(undefined);
     setInput('');
     const now = clean(editor.lists);
-    const context = !chat?.seen ? deckSnapshot(meta, main, side) : deckUpdate(meta, chat.seen, main, side, chat.seenNotes);
+    const context = !chat?.seen ? deckSnapshot(meta, main, side, owned) : deckUpdate(meta, chat.seen, main, side, chat.seenNotes, owned);
     const userContent: Anthropic.Beta.BetaContentBlockParam[] = [...(context ? [{ type: 'text' as const, text: context }] : []), { type: 'text', text: question }];
 
     const ctrl = new AbortController();
@@ -547,10 +601,10 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
     try {
       const r =
         provider === 'chatgpt'
-          ? await runTurnChatGPT({ route: { kind: 'plan' }, model: gptModel, history: latest, userContent, env, signal: ctrl.signal, callbacks })
+          ? await runTurnChatGPT({ route: { kind: 'plan' }, model: gptModel, history: latest, userContent, env, signal: ctrl.signal, callbacks, maxSteps: opts.maxSteps })
           : provider === 'openai'
-          ? await runTurnChatGPT({ route: { kind: 'key', apiKey: openai.apiKey }, model: openai.model, history: latest, userContent, env, signal: ctrl.signal, callbacks })
-          : await runTurn({ settings, webSearch: web, history: latest, userContent, env, signal: ctrl.signal, callbacks });
+          ? await runTurnChatGPT({ route: { kind: 'key', apiKey: openai.apiKey }, model: openai.model, history: latest, userContent, env, signal: ctrl.signal, callbacks, maxSteps: opts.maxSteps })
+          : await runTurn({ settings, webSearch: web, history: latest, userContent, env, signal: ctrl.signal, callbacks, maxSteps: opts.maxSteps });
       latest = r.messages;
       if (r.problem) setError(r.problem);
     } catch (e) {
@@ -565,7 +619,7 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
         messages: reached ? settled : before,
         seen: reached ? now : (chat?.seen ?? null),
         seenNotes: reached ? notesText(meta) : chat?.seenNotes,
-        applied: chat?.applied ?? [],
+        applied: [...(chat?.applied ?? []), ...(opts.applied ?? [])],
         cost: (chat?.cost ?? 0) + spent,
         updatedAt: Date.now(),
       });
@@ -594,12 +648,38 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
       await updateDeck(deck.id, { sideboardGuides: same ? deck.sideboardGuides.map((x) => (x.id === same.id ? next : x)) : [...deck.sideboardGuides, next] });
       return markApplied(p.id);
     }
+    if (p.kind === 'directions') return; // chosen with chooseDirection
     // Use Scryfall's spelling so the deck shows the real card.
     const found = await resolveCards(p.changes.map((c) => c.name));
     const changes = p.changes.map((c) => ({ ...c, name: found.get(c.name)?.name ?? c.name }));
     if (typeof applyChanges(clean(editor.lists), changes) === 'string') return;
     for (const a of changeActions(changes)) editor.dispatch(a);
     await markApplied(p.id);
+  };
+
+  /** Apply every card proposal not applied yet, in order, skipping any that no longer fit. */
+  const applyAll = async () => {
+    let lists = clean(editor.lists);
+    const ids: string[] = [];
+    for (const p of pending) {
+      const found = await resolveCards(p.changes.map((c) => c.name));
+      const changes = p.changes.map((c) => ({ ...c, name: found.get(c.name)?.name ?? c.name }));
+      const next = applyChanges(lists, changes);
+      if (typeof next === 'string') continue;
+      lists = next;
+      for (const a of changeActions(changes)) editor.dispatch(a);
+      ids.push(p.id);
+    }
+    if (chat && ids.length) await saveDeckChat({ ...chat, applied: [...chat.applied, ...ids], updatedAt: Date.now() });
+  };
+
+  /** Picking a direction sets the brief's colours and slot targets, then tells the chat. */
+  const chooseDirection = async (p: DirectionsProposal, i: number) => {
+    const d = p.directions[i];
+    if (!deck.brief || running) return;
+    await updateDeck(deck.id, { brief: { ...deck.brief, ...(d.targets ? { targets: d.targets } : {}), ...(d.colors.length ? { colors: d.colors } : {}) } });
+    const targets = d.targets ? ` Slot targets are now ${SLOTS.map((k) => `${SLOT_NAMES[k]} ${d.targets![k]}`).join(', ')}.` : '';
+    await send(`Let's go with “${d.title}”.${targets}`, { applied: [`${p.id}#${i}`] });
   };
 
   const submit = (e: FormEvent) => {
@@ -687,6 +767,10 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
                 );
               if (it.kind === 'proposal') {
                 const p = it.proposal;
+                if (p.kind === 'directions') {
+                  const pick = chat?.applied.find((a) => a.startsWith(`${p.id}#`));
+                  return <DirectionsCard key={i} p={p} chosen={pick ? Number(pick.slice(p.id.length + 1)) : null} disabled={running || !building} onChoose={(n) => void chooseDirection(p, n)} />;
+                }
                 const lists = clean(editor.lists);
                 const fits = p.kind === 'notes' || typeof (p.kind === 'guide' ? parseGuide(p, lists) : applyChanges(lists, p.changes)) !== 'string';
                 return <ProposalCard key={i} p={p} deck={deck} applied={applied.has(p.id)} fits={fits} onApply={() => apply(p)} />;
@@ -715,7 +799,21 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
           </div>
         )}
 
-        {items.length === 0 && !running && hasKey && (
+        {items.length === 0 && !running && hasKey && building && (
+          <div className="flex flex-col gap-2">
+            <p className="m-0 text-[15px] text-soft">{`You're building this deck from scratch. ${name} sees your brief, your budget and the slots, searches for real cards with prices, and suggests cards you can add.`}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {BUILD_ACTIONS.map((a) => (
+                <button key={a.label} type="button" className={chip(false)} onClick={() => void send(a.text, { maxSteps: a.maxSteps })}>
+                  {a.label}
+                </button>
+              ))}
+            </div>
+            <p className="m-0 text-[12px] text-muted">“Draft the rest” runs many steps in one go, so it costs more than a normal question.</p>
+          </div>
+        )}
+
+        {items.length === 0 && !running && hasKey && !building && (
           <div className="flex flex-col gap-2">
             <p className="m-0 text-[15px] text-soft">{`Ask about the deck. ${name} sees the list, your notes and these stats, can search for cards and test changes, and suggests swaps you can apply.`}</p>
             <div className="flex flex-wrap gap-1.5">
@@ -741,13 +839,27 @@ export function DeckChat({ deck, main, side, owned, open, onClose }: { deck: Dec
 
       {hasKey && (
         <div className="border-t border-line px-4 py-3">
+          {building && items.length > 0 && !running && (
+            <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Building actions">
+              {pending.length > 1 && (
+                <button type="button" className={chip(true)} onClick={() => void applyAll()}>
+                  {`Add all ${pending.length} proposals`}
+                </button>
+              )}
+              {BUILD_ACTIONS.slice(1).map((a) => (
+                <button key={a.label} type="button" className={chip(false)} onClick={() => void send(a.text, { maxSteps: a.maxSteps })}>
+                  {a.label}
+                </button>
+              ))}
+            </div>
+          )}
           <form onSubmit={submit} className="flex flex-col gap-2">
             <div className="flex items-end gap-2">
               <textarea
                 ref={inputRef}
                 className={`${fieldClass} max-h-48 min-h-11 resize-y`}
                 rows={2}
-                placeholder="Ask about this deck…"
+                placeholder={building ? 'Ask about building this deck…' : 'Ask about this deck…'}
                 value={input}
                 disabled={running}
                 onChange={(e) => setInput(e.target.value)}

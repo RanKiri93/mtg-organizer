@@ -9,8 +9,9 @@ import { landAdvice, landCount } from '../landCount';
 import { manaBase } from '../manaBase';
 import { COLORS, colorPips, isLand, keyNumbers, manaCurve, primaryType, type ResolvedEntry } from '../stats';
 import type { Card } from '../scryfall';
+import { SLOT_NAMES, deckCost, fillSlots } from '../buildPlan';
 
-export type DeckMeta = Pick<Deck, 'name' | 'format' | 'archetype' | 'description' | 'gamePlan' | 'mulligan' | 'sideboardGuides'>;
+export type DeckMeta = Pick<Deck, 'name' | 'format' | 'archetype' | 'description' | 'gamePlan' | 'mulligan' | 'sideboardGuides' | 'status' | 'brief'>;
 
 const pct = (p: number) => `${Math.round(p * 100)}%`;
 const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' / ').trim();
@@ -45,6 +46,8 @@ function listText(entries: ResolvedEntry[], withText: boolean): string {
 /** The deck's notes as the chat sees them. Also kept with the chat, to tell it when they change. */
 export function notesText(meta: DeckMeta): string {
   const out: string[] = [];
+  const brief = briefText(meta);
+  if (brief) out.push(brief);
   if (meta.archetype) out.push(`Archetype: ${meta.archetype}`);
   if (meta.description) out.push(`Description: ${meta.description}`);
   if (meta.gamePlan) out.push(`Game plan (player's notes): ${meta.gamePlan}`);
@@ -55,6 +58,41 @@ export function notesText(meta: DeckMeta): string {
     out.push(`Sideboard plan vs ${g.opponent || 'unnamed matchup'}: ${[ins, outs].filter(Boolean).join('; ') || 'no swaps'}${g.notes ? `. Notes: ${g.notes}` : ''}`);
   }
   return out.join('\n');
+}
+
+const usd = (n: number) => `$${n.toFixed(2)}`;
+const COLOR_NAMES: Record<string, string> = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' };
+
+/** The player's brief for a deck built from scratch; '' for other decks. Part of the notes, so the chat hears when it changes. */
+export function briefText(meta: DeckMeta): string {
+  const b = meta.brief;
+  if (!b) return '';
+  if (meta.status !== 'building') return 'Built from scratch; the player has marked it as finished.';
+  const budget = [b.budgetTotal !== undefined ? `whole deck at most ${usd(b.budgetTotal)}` : '', b.budgetPerCard !== undefined ? `any one card at most ${usd(b.budgetPerCard)}` : '']
+    .filter(Boolean)
+    .join(', ');
+  const targets = fillSlots([], b.targets).map((f) => `${SLOT_NAMES[f.key]} ${f.target}`).join(', ');
+  return [
+    '<brief>',
+    'The player is building this deck from scratch.',
+    `Concept: ${b.concept ? oneLine(b.concept) : 'not written down.'}`,
+    `Colours: ${b.colors.length ? b.colors.map((c) => COLOR_NAMES[c] ?? c).join(', ') : 'not decided yet.'}`,
+    `Budget: ${budget || 'none set'}. Copies the player owns ${b.ownedFree ? 'are free' : 'count toward the budget'}; basic lands are free.`,
+    `Slot targets: ${targets}.`,
+    '</brief>',
+  ].join('\n');
+}
+
+/** Where a deck being built stands: what it costs so far and how full each slot is. '' for other decks. */
+export function buildStatus(meta: DeckMeta, main: ResolvedEntry[], side: ResolvedEntry[], owned?: Map<string, number>): string {
+  const b = meta.brief;
+  if (!b || meta.status !== 'building') return '';
+  const { cost, unpriced } = deckCost([...main, ...side].filter((e) => e.quantity > 0), owned, b.ownedFree);
+  const slots = fillSlots(main, b.targets, b.placed).map((f) => `${SLOT_NAMES[f.key]} ${f.count}/${f.target}`).join(', ');
+  return [
+    `Cost of cards to buy so far: ${usd(cost)}${b.budgetTotal !== undefined ? ` of ${usd(b.budgetTotal)}` : ''}${unpriced ? ` (${unpriced} unpriced)` : ''}.`,
+    `Slots (cards now/target, sorted by the app from type and text): ${slots}.`,
+  ].join('\n');
 }
 
 /** The app's own numbers for the main deck. `iterations` trades accuracy for speed in the castability simulation. */
@@ -91,14 +129,16 @@ export function statsText(main: ResolvedEntry[], format: string, iterations = 60
 }
 
 /** The full picture, sent with the first message of a conversation. */
-export function deckSnapshot(meta: DeckMeta, main: ResolvedEntry[], side: ResolvedEntry[]): string {
+export function deckSnapshot(meta: DeckMeta, main: ResolvedEntry[], side: ResolvedEntry[], owned?: Map<string, number>): string {
   const notes = notesText(meta);
+  const empty = !main.some((e) => e.quantity > 0);
   return [
     `<deck name="${meta.name.replace(/"/g, "'")}" format="${formatName(meta.format)}">`,
-    `Main deck:\n${listText(main, true)}`,
+    empty ? 'Main deck: empty so far.' : `Main deck:\n${listText(main, true)}`,
     side.some((e) => e.quantity > 0) ? `Sideboard:\n${listText(side, true)}` : 'Sideboard: none.',
     notes ? `Notes:\n${notes}` : '',
-    `Stats:\n${statsText(main, meta.format)}`,
+    empty ? '' : `Stats:\n${statsText(main, meta.format)}`,
+    buildStatus(meta, main, side, owned),
     '</deck>',
   ]
     .filter(Boolean)
@@ -116,6 +156,7 @@ export function deckUpdate(
   main: ResolvedEntry[],
   side: ResolvedEntry[],
   notesBefore?: string,
+  owned?: Map<string, number>,
 ): string | null {
   const now = { main: main.filter((e) => e.quantity > 0), side: side.filter((e) => e.quantity > 0) };
   const changes = diffDeck(before, now);
@@ -134,6 +175,7 @@ export function deckUpdate(
     added.length ? `New cards:\n${added.map((n) => `- ${cardLine(1, n, cards.get(n)).replace(/^1 /, '')}`).join('\n')}` : '',
     notesLine,
     `Stats now:\n${statsText(main, meta.format)}`,
+    buildStatus(meta, main, side, owned),
     '</deck_update>',
   ]
     .filter(Boolean)

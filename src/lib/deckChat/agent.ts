@@ -19,6 +19,12 @@ How to help:
 - Respect the player's plan, budget and collection (search results say how many copies they own). If their goal is unclear, ask one short question.
 - If a web_search tool is available, use it only for current metagame or tournament information, and say where the information came from.
 
+Building from scratch: when the deck block has a <brief>, the player is building this deck from an idea and the list may be empty or partial. Work from their concept, colours, budget and slots (threats, interaction, card flow, other spells, lands, each with a target count).
+- Until they've picked a direction, offer two or three with propose_directions, built from real cards you found with search_cards and priced from the results. Ask a question first only if the concept is too vague to build on.
+- Fill the deck one slot at a time: one propose_changes per slot, titled with the slot's name, bringing it up to its target and not past it. Check each with evaluate_changes, which also reports the cost and the slots.
+- Keep to the budget. search_cards already leaves out cards over the per-card limit; prefer cards the player owns, since they're free. If the concept can't be built within the budget, say so and say what would have to give.
+- Do the lands last, once the spells and colours are settled; basic lands are free.
+
 Be concise and concrete: short paragraphs or bullet lists, plain language, no preamble. Use Markdown lightly (bold, lists); no tables or headings unless asked. Write every card name in double square brackets with its exact English name, like [[Lightning Bolt]]: the app shows the card's image when the player hovers it.`;
 
 const MAX_STEPS = 10;
@@ -66,6 +72,8 @@ export async function runTurn(opts: {
   env: ToolEnv;
   callbacks: TurnCallbacks;
   signal?: AbortSignal;
+  /** Most requests in this turn; longer jobs such as drafting a whole deck ask for more. */
+  maxSteps?: number;
 }): Promise<TurnResult> {
   const { settings, env, callbacks } = opts;
   const model = MODELS.find((m) => m.id === settings.model)!;
@@ -76,7 +84,7 @@ export async function runTurn(opts: {
   callbacks.onMessages(messages);
 
   let invalidJson = 0;
-  for (let step = 0; step < MAX_STEPS; step++) {
+  for (let step = 0; step < (opts.maxSteps ?? MAX_STEPS); step++) {
     callbacks.onPartial('');
     let partial = '';
     const stream = client.beta.messages.stream(

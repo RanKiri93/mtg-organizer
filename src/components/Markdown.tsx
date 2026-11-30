@@ -10,7 +10,7 @@ const INLINE = /(\*\*[^*]+\*\*|\*[^*\s][^*]*\*|`[^`]+`|\[\[[^\][]+\]\]|\[[^\]]+\
 /** Scryfall answers this with a redirect to the card's image, so any card name works without a lookup first. */
 export const cardImageUrl = (name: string) => `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(name)}&format=image&version=normal`;
 
-function CardName({ name }: { name: string }) {
+export function CardName({ name }: { name: string }) {
   const src = cardImageUrl(name);
   const preview = useCardPreview(src);
   const tap = useTapPreview(src);

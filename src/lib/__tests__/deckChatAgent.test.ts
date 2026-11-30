@@ -69,7 +69,7 @@ describe('runTurn', () => {
 
     // Request shape: fallbacks on, cached, our tools, no web search unless asked.
     expect(requests[0]).toMatchObject({ model: 'claude-opus-5-5', fallbacks: 'default', betas: ['server-side-fallback-2026-07-01'], cache_control: { type: 'ephemeral' }, output_config: { effort: 'medium' } });
-    expect((requests[0].tools as { name: string }[]).map((t) => t.name)).toEqual(['search_cards', 'get_cards', 'evaluate_changes', 'propose_changes', 'propose_notes', 'propose_sideboard_guide']);
+    expect((requests[0].tools as { name: string }[]).map((t) => t.name)).toEqual(['search_cards', 'get_cards', 'evaluate_changes', 'propose_changes', 'propose_notes', 'propose_sideboard_guide', 'propose_directions']);
     // The second request carries the whole history so far.
     expect((requests[1].messages as unknown[]).length).toBe(3);
   });

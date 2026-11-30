@@ -318,6 +318,8 @@ export async function runTurnChatGPT(opts: {
   env: ToolEnv;
   callbacks: TurnCallbacks;
   signal?: AbortSignal;
+  /** Most requests in this turn; longer jobs such as drafting a whole deck ask for more. */
+  maxSteps?: number;
 }): Promise<TurnResult> {
   const { env, callbacks } = opts;
   const messages: Msg[] = [...opts.history, { role: 'user', content: opts.userContent }];
@@ -329,7 +331,7 @@ export async function runTurnChatGPT(opts: {
   const url = route.kind === 'key' ? `${OPENAI_API}/responses` : `${BRIDGE_URL}/responses`;
   const headers: Record<string, string> = route.kind === 'key' ? { Authorization: `Bearer ${route.apiKey}` } : { ...HEADERS };
 
-  for (let step = 0; step < MAX_STEPS; step++) {
+  for (let step = 0; step < (opts.maxSteps ?? MAX_STEPS); step++) {
     callbacks.onPartial('');
     let partial = '';
     const request = () =>
