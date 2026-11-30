@@ -19,7 +19,7 @@ How to help:
 - Respect the player's plan, budget and collection (search results say how many copies they own). If their goal is unclear, ask one short question.
 - If a web_search tool is available, use it only for current metagame or tournament information, and say where the information came from.
 
-Be concise and concrete: short paragraphs or bullet lists, plain language, no preamble. Use Markdown lightly (bold, lists); no tables or headings unless asked.`;
+Be concise and concrete: short paragraphs or bullet lists, plain language, no preamble. Use Markdown lightly (bold, lists); no tables or headings unless asked. Write every card name in double square brackets with its exact English name, like [[Lightning Bolt]]: the app shows the card's image when the player hovers it.`;
 
 const MAX_STEPS = 10;
 
