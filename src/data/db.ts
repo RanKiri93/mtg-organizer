@@ -33,8 +33,26 @@ export interface DeckRevision {
   stats?: Omit<KeyNumbers, 'flood'> & { flood?: number; curve: number[] };
 }
 
+/** What the player wants from a deck they're building from scratch. */
+export interface DeckBrief {
+  /** The idea in the player's own words. */
+  concept: string;
+  /** Colours they've settled on (WUBRG letters); empty means not decided yet. */
+  colors: string[];
+  /** Most the whole deck should cost, in dollars. */
+  budgetTotal?: number;
+  /** Most any one card should cost, in dollars. */
+  budgetPerCard?: number;
+  /** Count copies the player already owns as free. */
+  ownedFree: boolean;
+}
+
 export interface Deck {
   id: string;
+  /** 'building' while a deck started from scratch is being filled in; missing means a finished deck. */
+  status?: 'building';
+  /** Set for decks started from scratch. */
+  brief?: DeckBrief;
   name: string;
   format: Format;
   archetype: string;

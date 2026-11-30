@@ -43,6 +43,7 @@ function DeckTile({ deck, index }: { deck: Deck; index: number }) {
           <div className="mb-2.5 flex flex-wrap gap-1.5">
             <Chip>{deck.format[0].toUpperCase() + deck.format.slice(1)}</Chip>
             {deck.archetype && <Chip>{deck.archetype}</Chip>}
+            {deck.status === 'building' && <span className="rounded-full bg-warn-bg/90 px-3 py-1.5 text-[13px] font-semibold text-warn backdrop-blur-md">Building</span>}
           </div>
           <h2 className="m-0 font-display text-[28px] font-extrabold leading-none tracking-tight">{deck.name}</h2>
           <p className="m-0 mt-1.5 text-[13px] text-soft">
@@ -89,8 +90,11 @@ export function DeckLibrary() {
         <h1 className="m-0 font-display text-[clamp(44px,7vw,88px)] font-extrabold leading-[0.95] tracking-tight">Your decks</h1>
         <div className="flex flex-wrap items-center gap-2.5">
           {decks.length > 0 && <ExampleButton variant="outline" />}
-          <Link to="/decks/new" className="inline-flex min-h-11 items-center rounded-full bg-bone px-5 text-[15px] font-semibold text-ink no-underline hover:bg-white">
-            New deck
+          <Link to="/decks/new" className="inline-flex min-h-11 items-center rounded-full border border-bone/40 px-5 text-[15px] font-semibold text-bone no-underline hover:bg-bone/10">
+            Import a list
+          </Link>
+          <Link to="/decks/build" className="inline-flex min-h-11 items-center rounded-full bg-bone px-5 text-[15px] font-semibold text-ink no-underline hover:bg-white">
+            Build from scratch
           </Link>
         </div>
       </div>
@@ -98,11 +102,14 @@ export function DeckLibrary() {
       {decks.length === 0 ? (
         <div className="rounded-[var(--radius-hero)] bg-panel px-6 py-16 text-center">
           <h2 className="m-0 font-display text-3xl font-extrabold">No decks yet</h2>
-          <p className="mx-auto mb-6 mt-2 max-w-md text-soft">Load the example deck to look around, or paste a list from MTGO, Arena, Moxfield or MTGGoldfish.</p>
+          <p className="mx-auto mb-6 mt-2 max-w-md text-soft">Load the example deck to look around, build one from an idea, or paste a list from MTGO, Arena, Moxfield or MTGGoldfish.</p>
           <div className="flex flex-wrap items-center justify-center gap-2.5">
             <ExampleButton variant="solid" />
+            <Link to="/decks/build" className="inline-flex min-h-11 items-center rounded-full border border-bone/40 px-5 text-[15px] font-semibold text-bone no-underline hover:bg-bone/10">
+              Build from scratch
+            </Link>
             <Link to="/decks/new" className="inline-flex min-h-11 items-center rounded-full border border-bone/40 px-5 text-[15px] font-semibold text-bone no-underline hover:bg-bone/10">
-              Add your own deck
+              Import a list
             </Link>
           </div>
         </div>

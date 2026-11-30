@@ -7,7 +7,7 @@ import { checkDeck, problems } from '../lib/legality';
 import { staleLines } from '../lib/guides';
 import { cardKey } from '../lib/scryfall';
 import { isBasicLand } from '../lib/wishlist';
-import { curveCounts, keyNumbers, type ResolvedEntry } from '../lib/stats';
+import { curveCounts, isLand, keyNumbers, type ResolvedEntry } from '../lib/stats';
 import { Button, Chip } from '../components/ui';
 import { CurvePanel, KeyStats } from '../components/deck/DeckStats';
 import { DrawSimulator } from '../components/deck/DrawSimulator';
@@ -18,6 +18,7 @@ import { ChangesBar, type BuyLine } from '../components/deck/ChangesBar';
 import { History } from '../components/deck/History';
 import { ManaBase } from '../components/deck/ManaBase';
 import { DeckChat } from '../components/deck/DeckChat';
+import { BuildBrief } from '../components/deck/BuildBrief';
 import { ExportMenu } from '../components/deck/ExportMenu';
 import { EditorProvider, useDeckEditorState, useEditorShortcuts, type HoverChange } from '../components/deck/editor';
 import { ManaRing, colorShares, deckThemeVars, useArtColor } from '../components/deck/palette';
@@ -124,7 +125,10 @@ export function DeckPage() {
   const onSave = async (note: string, wish: boolean) => {
     if (!editor.draft || !liveMain) return;
     if (wish) await addToWishlist(deck.id, wishLines);
-    await saveDeckList(deck.id, editor.draft.lists, note, {}, { swaps: editor.draft.swaps, stats: { ...keyNumbers(liveMain), curve: curveCounts(liveMain) } });
+    // A deck started empty gets its cover the first time it has cards: the biggest spell, as on import.
+    const biggest = liveMain.filter((e) => e.card && !isLand(e.card)).sort((a, b) => b.card!.cmc - a.card!.cmc || b.quantity - a.quantity)[0] ?? liveMain[0];
+    const details = deck.coverCard ? {} : { coverCard: biggest?.name };
+    await saveDeckList(deck.id, editor.draft.lists, note, details, { swaps: editor.draft.swaps, stats: { ...keyNumbers(liveMain), curve: curveCounts(liveMain) } });
     editor.discard();
   };
 
@@ -155,6 +159,7 @@ export function DeckPage() {
                 </span>
                 <Chip>{deck.format[0].toUpperCase() + deck.format.slice(1)}</Chip>
                 {deck.archetype && <Chip>{deck.archetype}</Chip>}
+                {deck.status === 'building' && <span className="rounded-full bg-warn-bg/90 px-3 py-1.5 text-[13px] font-semibold text-warn backdrop-blur-md">Building</span>}
                 <Chip>{sideCount ? `${mainCount} + ${sideCount}` : mainCount}</Chip>
                 {ready && (
                   <span
@@ -209,6 +214,7 @@ export function DeckPage() {
 
         {ready ? (
           <>
+            <BuildBrief deck={deck} main={liveMain} side={liveSide} owned={owned} />
             <KeyStats entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} format={deck.format} />
             <div className="flex flex-wrap gap-4">
               <CurvePanel entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} />

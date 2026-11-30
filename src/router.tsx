@@ -3,6 +3,7 @@ import { Layout } from './components/Layout';
 import { DeckLibrary } from './pages/DeckLibrary';
 import { DeckPage } from './pages/DeckPage';
 import { DeckEditor } from './pages/DeckEditor';
+import { BuildStart } from './pages/BuildStart';
 import { CollectionPage } from './pages/CollectionPage';
 import { WishlistPage } from './pages/WishlistPage';
 import { RegistrationSheet } from './pages/RegistrationSheet';
@@ -15,6 +16,7 @@ export const router = createBrowserRouter([
     children: [
       { path: '/', element: <DeckLibrary /> },
       { path: '/decks/new', element: <DeckEditor /> },
+      { path: '/decks/build', element: <BuildStart /> },
       { path: '/decks/:id', element: <DeckPage /> },
       { path: '/decks/:id/edit', element: <DeckEditor /> },
       { path: '/decks/:id/sheet', element: <RegistrationSheet /> },
