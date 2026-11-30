@@ -38,10 +38,10 @@ export function mergeWish(existing: WishItem | undefined, key: string, deckId: s
   };
 }
 
-/** Today's price for one copy: euros (Cardmarket) when known, else dollars. */
+/** Today's price for one copy: dollars (TCGplayer, as Scryfall reports it) when known, else euros (Cardmarket). */
 export function unitPrice(card: Pick<Card, 'priceEur' | 'priceUsd'> | undefined): { amount: number; currency: '€' | '$' } | null {
-  if (card?.priceEur !== undefined) return { amount: card.priceEur, currency: '€' };
   if (card?.priceUsd !== undefined) return { amount: card.priceUsd, currency: '$' };
+  if (card?.priceEur !== undefined) return { amount: card.priceEur, currency: '€' };
   return null;
 }
 

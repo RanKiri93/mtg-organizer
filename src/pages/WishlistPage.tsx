@@ -1,5 +1,5 @@
 // Cards you mean to buy: filled from deck saves (when the save bar's box is
-// ticked) or by hand. Shows today's Cardmarket price against the price when
+// ticked) or by hand. Shows today's price against the price when
 // added, links each card to Cardmarket, copies the list for a wants-list
 // import, and moves bought cards into the collection.
 import { useMemo, useState } from 'react';
@@ -187,7 +187,7 @@ export function WishlistPage() {
               <a href="https://www.cardmarket.com/en/Magic/Wants" target="_blank" rel="noopener noreferrer" className="text-soft underline underline-offset-2">
                 Wants
               </a>
-              , create a list and paste it with “Add deck list”; MTGMint and most other shops take the same format in their bulk search. Prices are Cardmarket’s (in euros) as Scryfall reports them, refreshed weekly; dollars where no euro price exists.
+              , create a list and paste it with “Add deck list”; MTGMint and most other shops take the same format in their bulk search. Prices are in dollars (TCGplayer’s, as Scryfall reports them), refreshed weekly, so Cardmarket’s own prices may differ; euros only where no dollar price exists.
             </p>
           </div>
         )}

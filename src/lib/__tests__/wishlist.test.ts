@@ -24,8 +24,9 @@ describe('wish list', () => {
     expect(byHand.decks).toHaveLength(2);
   });
 
-  it('prices in euros first, totals per currency', () => {
-    expect(unitPrice({ priceEur: 1, priceUsd: 2 })).toEqual({ amount: 1, currency: '€' });
+  it('prices in dollars first, totals per currency', () => {
+    expect(unitPrice({ priceEur: 1, priceUsd: 2 })).toEqual({ amount: 2, currency: '$' });
+    expect(unitPrice({ priceEur: 1 })).toEqual({ amount: 1, currency: '€' });
     expect(unitPrice({ priceUsd: 2 })).toEqual({ amount: 2, currency: '$' });
     expect(unitPrice(undefined)).toBeNull();
     const cards = new Map<string, Card | undefined>([
