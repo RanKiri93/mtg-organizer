@@ -9,9 +9,10 @@ import { landAdvice, landCount } from '../landCount';
 import { manaBase } from '../manaBase';
 import { COLORS, colorPips, isLand, keyNumbers, manaCurve, primaryType, type ResolvedEntry } from '../stats';
 import type { Card } from '../scryfall';
+import { byOpponent, formatRecord, record } from '../matches';
 import { SLOT_NAMES, deckCost, fillSlots } from '../buildPlan';
 
-export type DeckMeta = Pick<Deck, 'name' | 'format' | 'archetype' | 'description' | 'gamePlan' | 'mulligan' | 'sideboardGuides' | 'status' | 'brief'>;
+export type DeckMeta = Pick<Deck, 'name' | 'format' | 'archetype' | 'description' | 'gamePlan' | 'mulligan' | 'sideboardGuides' | 'matches' | 'status' | 'brief'>;
 
 const pct = (p: number) => `${Math.round(p * 100)}%`;
 const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' / ').trim();
@@ -57,6 +58,8 @@ export function notesText(meta: DeckMeta): string {
     const outs = g.out.map((e) => `−${e.quantity} ${e.name}`).join(', ');
     out.push(`Sideboard plan vs ${g.opponent || 'unnamed matchup'}: ${[ins, outs].filter(Boolean).join('; ') || 'no swaps'}${g.notes ? `. Notes: ${g.notes}` : ''}`);
   }
+  if (meta.matches?.length)
+    out.push(`Match record (wins–losses, then draws if any): ${formatRecord(record(meta.matches))} overall; ${byOpponent(meta.matches).map((r) => `${formatRecord(r)} vs ${r.opponent}`).join(', ')}.`);
   return out.join('\n');
 }
 

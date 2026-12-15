@@ -1,12 +1,12 @@
 // Land-only mana base suggestions: try 1-for-1 land swaps, score each with the
 // castability simulation, and keep the best improvements step by step.
 import type { Card } from './scryfall';
-import { cardKey } from './scryfall';
+import { sameCardKey } from './scryfall';
 import { castability, type Castability } from './castability';
 import { landModel, reachableColors } from './lands';
 import { fit, roleBonus, roleReasons, type Needs } from './deckNeeds';
 import { costHalves } from './manaBase';
-import { isLand, type Color, type ResolvedEntry } from './stats';
+import { fullLandNames, isLand, type Color, type ResolvedEntry } from './stats';
 
 export interface SuggestOptions {
   /** Highest price for one copy of a card you don't own; null = no limit. */
@@ -15,7 +15,7 @@ export interface SuggestOptions {
   budget: number | null;
   /** Most swaps to make; null = keep going while each swap still helps. */
   maxSwaps: number | null;
-  /** Copies you own, by cardKey. */
+  /** Copies you own, by sameCardKey. */
   owned: Record<string, number>;
   ownedOnly: boolean;
   /** Lands never swapped out. */
@@ -130,7 +130,7 @@ const swapLimit = (opts: SuggestOptions, entries: ResolvedEntry[]) => opts.maxSw
 
 function greedy(start: ResolvedEntry[], ins: Card[], opts: SuggestOptions, focus: Set<string>, weights: Map<string, number>, needs: Needs, progress: () => void): Step {
   const total = (es: ResolvedEntry[]) => score(castability(es, { iterations: SEARCH_ITERATIONS }), focus, weights) + SYNERGY_WEIGHT * fit(es, needs);
-  const locked = new Set(opts.locked ?? []);
+  const locked = new Set((opts.locked ?? []).map(sameCardKey));
   let cur: Step = { entries: start, swaps: [], cost: 0, score: total(start) };
   const bought = new Map<string, number>();
 
@@ -153,7 +153,7 @@ function greedy(start: ResolvedEntry[], ins: Card[], opts: SuggestOptions, focus
     const affordable = ins.filter((c) => {
       const inDeck = copies.get(c.name) ?? 0;
       if (!c.typeLine.includes('Basic') && inDeck >= 4) return false;
-      const spare = (opts.owned[cardKey(c.name)] ?? 0) - inDeck - (bought.get(c.name) ?? 0);
+      const spare = (opts.owned[sameCardKey(c.name)] ?? 0) - inDeck - (bought.get(c.name) ?? 0);
       if (spare > 0) return true;
       if (opts.ownedOnly && !c.typeLine.includes('Basic')) return false;
       const price = c.typeLine.includes('Basic') ? 0 : (c.priceUsd ?? Infinity);
@@ -166,7 +166,7 @@ function greedy(start: ResolvedEntry[], ins: Card[], opts: SuggestOptions, focus
       const fits = affordable.filter((c) => !topIns.includes(c) && roleBonus(landModel(c), needs) > 0);
       topIns.push(...fits.sort((a, b) => roleBonus(landModel(b), needs) - roleBonus(landModel(a), needs) || value(b) - value(a)).slice(0, EXTRA_INS));
     }
-    const topOuts = [...new Set(deckLands.filter((e) => !locked.has(e.name)).map((e) => e.name))]
+    const topOuts = [...new Set(deckLands.filter((e) => !locked.has(sameCardKey(e.name))).map((e) => e.name))]
       .map((n) => deckLands.find((e) => e.name === n)!)
       .sort((a, b) => value(a.card!) - value(b.card!))
       .slice(0, 5);
@@ -178,7 +178,7 @@ function greedy(start: ResolvedEntry[], ins: Card[], opts: SuggestOptions, focus
         const next = applySwap(cur.entries, out.name, inCard);
         const s = total(next);
         progress();
-        const spare = (opts.owned[cardKey(inCard.name)] ?? 0) - (copies.get(inCard.name) ?? 0) - (bought.get(inCard.name) ?? 0) > 0;
+        const spare = (opts.owned[sameCardKey(inCard.name)] ?? 0) - (copies.get(inCard.name) ?? 0) - (bought.get(inCard.name) ?? 0) > 0;
         const price = spare || inCard.typeLine.includes('Basic') ? 0 : (inCard.priceUsd ?? 0);
         // Ties go to the cheaper card.
         if (!best || s > best.score + 1e-9 || (Math.abs(s - best.score) < 1e-9 && cur.cost + price < best.cost)) {
@@ -215,7 +215,8 @@ function reasonsFor(inCard: Card, outCard: Card, deficit: Map<Color, number>, mo
 export const estimateWork = (opts: SuggestOptions, entries: ResolvedEntry[], withBasicsRun: boolean) => swapLimit(opts, entries) * (10 + EXTRA_INS) * 5 * (withBasicsRun ? 2 : 1);
 
 export function suggest(input: SuggestInput, onProgress?: (done: number) => void): Package[] {
-  const { entries, candidates, basics, options } = input;
+  const { candidates, basics, options } = input;
+  const entries = fullLandNames(input.entries);
   const needs = input.needs ?? NO_NEEDS;
   let done = 0;
   const progress = () => onProgress?.(++done);

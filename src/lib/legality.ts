@@ -1,4 +1,4 @@
-import type { Card } from './scryfall';
+import { sameCardKey, type Card } from './scryfall';
 import type { ResolvedEntry } from './stats';
 
 export type Severity = 'ok' | 'warn' | 'error';
@@ -24,14 +24,15 @@ export function checkDeck(main: ResolvedEntry[], side: ResolvedEntry[], format: 
   checks.push(mainCount >= 60 ? { severity: 'ok', text: 'Main deck', detail: `${mainCount} / 60+` } : { severity: 'error', text: `Main deck has ${mainCount} cards`, detail: 'needs 60+' });
   if (sideCount > 15) checks.push({ severity: 'error', text: `Sideboard has ${sideCount} cards`, detail: 'max 15' });
 
-  const copies = new Map<string, { n: number; card?: Card }>();
+  const copies = new Map<string, { name: string; n: number; card?: Card }>();
   for (const e of [...main, ...side]) {
-    const c = copies.get(e.name) ?? { n: 0, card: e.card };
+    const key = sameCardKey(e.name);
+    const c = copies.get(key) ?? { name: e.name, n: 0, card: e.card };
     c.n += e.quantity;
-    copies.set(e.name, c);
+    copies.set(key, c);
   }
 
-  for (const [name, { n, card }] of copies) {
+  for (const { name, n, card } of copies.values()) {
     if (n === 0 || unlimited(card)) continue;
     const status = card?.legalities[format];
     if (format !== 'other' && card && status !== 'legal' && status !== 'restricted') {

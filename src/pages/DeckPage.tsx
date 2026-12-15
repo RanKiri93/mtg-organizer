@@ -2,10 +2,9 @@ import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'r
 import { Link, useBlocker, useNavigate, useParams } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
 import { addToWishlist, deleteDeck, saveDeckList, updateDeck, useCard, useDeck, useOwnedMap, useResolvedEntries } from '../data/repo';
-import { withoutEmpty } from '../lib/deckDiff';
+import { countCards, withoutEmpty } from '../lib/deckDiff';
 import { checkDeck, problems } from '../lib/legality';
 import { staleLines } from '../lib/guides';
-import { cardKey } from '../lib/scryfall';
 import { isBasicLand } from '../lib/wishlist';
 import { curveCounts, isLand, keyNumbers, type ResolvedEntry } from '../lib/stats';
 import { Button, Chip } from '../components/ui';
@@ -16,6 +15,7 @@ import { StrategyNotes } from '../components/deck/StrategyNotes';
 import { Decklist } from '../components/deck/Decklist';
 import { ChangesBar, type BuyLine } from '../components/deck/ChangesBar';
 import { History } from '../components/deck/History';
+import { MatchLog } from '../components/deck/MatchLog';
 import { ManaBase } from '../components/deck/ManaBase';
 import { DeckChat } from '../components/deck/DeckChat';
 import { BuildBrief } from '../components/deck/BuildBrief';
@@ -38,13 +38,6 @@ function applyHover(main: ResolvedEntry[], side: ResolvedEntry[], h: HoverChange
   }
   return undefined;
 }
-
-/** Copies per card name across main and sideboard. */
-const totalsByName = (lists: { main: { name: string; quantity: number }[]; side: { name: string; quantity: number }[] }) => {
-  const m = new Map<string, number>();
-  for (const e of [...lists.main, ...lists.side]) m.set(e.name, (m.get(e.name) ?? 0) + e.quantity);
-  return m;
-};
 
 export function DeckPage() {
   const { id } = useParams();
@@ -109,10 +102,10 @@ export function DeckPage() {
   // Save-bar figures: price change, cards to buy, and plans this change would break.
   const prices = new Map([...(main.entries ?? []), ...(side.entries ?? [])].map((e) => [e.name, e.card?.priceUsd]));
   const priceDelta = editor.changes.reduce((n, c) => n + (prices.get(c.name) ?? 0) * c.delta, 0);
-  const before = totalsByName(deck);
-  const after = totalsByName(editor.lists);
+  const before = countCards([...deck.main, ...deck.side]);
+  const after = countCards([...editor.lists.main, ...editor.lists.side]);
   const toBuy: BuyLine[] = [...after]
-    .map(([name, n]) => ({ name, quantity: n - Math.max(before.get(name) ?? 0, owned?.get(cardKey(name)) ?? 0), price: prices.get(name) }))
+    .map(([key, { name, quantity }]) => ({ name, quantity: quantity - Math.max(before.get(key)?.quantity ?? 0, owned?.get(key) ?? 0), price: prices.get(name) }))
     .filter((b) => b.quantity > 0);
   // What the wish-list checkbox would add: the cards to buy, minus basic lands.
   const cardsByName = new Map([...(main.entries ?? []), ...(side.entries ?? [])].map((e) => [e.name, e.card]));
@@ -218,12 +211,13 @@ export function DeckPage() {
             <KeyStats entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} format={deck.format} />
             <div className="flex flex-wrap gap-4">
               <CurvePanel entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} />
-              <DrawSimulator entries={liveMain} />
+              <DrawSimulator main={liveMain} side={liveSide} guides={deck.sideboardGuides} />
             </div>
             <div className="flex flex-wrap gap-4">
               <SideboardGuides deck={deck} />
               <StrategyNotes deck={deck} />
             </div>
+            <MatchLog key={deck.id} deck={deck} />
             <Decklist main={main.entries!} side={side.entries!} owned={owned} format={deck.format} colors={colors} />
             <ManaBase entries={liveMain} format={deck.format} colors={colors} owned={owned} />
             <DeckChat deck={deck} main={liveMain} side={liveSide} owned={owned} open={chatOpen} onClose={closeChat} />

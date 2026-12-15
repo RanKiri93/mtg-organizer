@@ -2,9 +2,11 @@
 // you move cards freely. Click a card for its usual move, or open its menu
 // (the ⋯ button, or right-click) for every move, flipping and counters.
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useParams, useSearchParams } from 'react-router';
 import { LayoutGroup, motion } from 'motion/react';
 import { useDeck, useResolvedEntries } from '../data/repo';
+import { GamePicker } from '../components/deck/GamePicker';
+import { afterSideboarding, fixGuide, playableGuides } from '../lib/guides';
 import { isLand, primaryType, type ResolvedEntry } from '../lib/stats';
 import {
   arrangeTop,
@@ -480,8 +482,18 @@ type Dialog = { kind: 'search' } | { kind: 'top'; uids: string[] } | { kind: 'to
 export function PlaytestPage() {
   const { id } = useParams();
   const deck = useDeck(id);
-  const resolved = useResolvedEntries(deck?.main ?? undefined).entries;
-  const entries = useMemo(() => resolved?.filter((e) => e.quantity > 0), [resolved]);
+  const main = useResolvedEntries(deck?.main).entries;
+  const side = useResolvedEntries(deck?.side).entries;
+  // ?plan= picks a sideboard plan; without one it's game 1 with the main deck.
+  const [params, setParams] = useSearchParams();
+  const entriesFor = (planId: string | null | undefined) => {
+    if (!main || !side) return undefined;
+    const plan = playableGuides(deck?.sideboardGuides ?? []).find((g) => g.id === planId);
+    return { plan, entries: (plan ? afterSideboarding(main, side, plan) : main).filter((e) => e.quantity > 0) };
+  };
+  const planId = params.get('plan');
+  const current = useMemo(() => entriesFor(planId), [main, side, deck, planId]);
+  const entries = current?.entries;
   // The game and every earlier state, for undo.
   const [state, setState] = useState<{ game: Game | null; past: Game[] }>({ game: null, past: [] });
   const game = state.game;
@@ -493,6 +505,12 @@ export function PlaytestPage() {
   const reset = (g: Game) => {
     setState({ game: g, past: [] });
     setSelected(undefined);
+  };
+  const choosePlan = (id: string | undefined) => {
+    const next = entriesFor(id);
+    if (!next) return;
+    setParams(id ? { plan: id } : {}, { replace: true });
+    reset(newGame(next.entries, game?.onPlay ?? true));
   };
   const undo = useCallback(() => setState((s) => (s.past.length ? { game: s.past.at(-1)!, past: s.past.slice(0, -1) } : s)), []);
 
@@ -514,7 +532,12 @@ export function PlaytestPage() {
   const drop = useCallback((uid: string, zone: Zone) => act((g) => moveTo(g, uid, zone)), [act]);
   const closeSheet = useCallback(() => setSelected(undefined), []);
 
-  if (!deck || !game || !entries) return <p className="text-muted">Shuffling…</p>;
+  if (!deck || !game || !current || !entries) return <p className="text-muted">Shuffling…</p>;
+
+  const plan = current.plan && fixGuide(current.plan, deck.main, deck.side);
+  const size = entries.reduce((n, e) => n + e.quantity, 0);
+  const mainSize = deck.main.reduce((n, e) => n + e.quantity, 0);
+  const swaps = (lines: { name: string; quantity: number }[]) => lines.map((l) => `${l.quantity} ${l.name}`).join(', ') || 'nothing';
 
   const zone = (z: Zone) => inZone(game, z);
   const lib = library(game);
@@ -556,8 +579,19 @@ export function PlaytestPage() {
             <Button variant="ghost" onClick={() => reset(newGame(entries, game.onPlay))}>
               Restart
             </Button>
+            <GamePicker guides={deck.sideboardGuides} value={plan?.id} onChange={choosePlan} />
           </div>
         </div>
+
+        {plan && (
+          <p className="m-0 text-sm text-soft">
+            {`Sideboarded vs ${plan.opponent}: `}
+            <span className="text-plus">{`in ${swaps(plan.in)}`}</span>
+            {' · '}
+            <span className="text-minus">{`out ${swaps(plan.out)}`}</span>
+            {size !== mainSize && <span className="text-warn">{` · This plan leaves you with ${size} cards instead of ${mainSize}.`}</span>}
+          </p>
+        )}
 
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <div className="rounded-2xl bg-panel px-4 py-3">

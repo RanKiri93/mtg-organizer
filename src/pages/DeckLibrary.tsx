@@ -4,6 +4,7 @@ import { motion } from 'motion/react';
 import type { Deck } from '../data/db';
 import { useCard, useDecks, useResolvedEntries } from '../data/repo';
 import { ManaRing, colorShares } from '../components/deck/palette';
+import { formatRecord, record } from '../lib/matches';
 import { createExampleDeck } from '../data/exampleDeck';
 import { Button, Chip } from '../components/ui';
 
@@ -48,6 +49,7 @@ function DeckTile({ deck, index }: { deck: Deck; index: number }) {
           <h2 className="m-0 font-display text-[28px] font-extrabold leading-none tracking-tight">{deck.name}</h2>
           <p className="m-0 mt-1.5 text-[13px] text-soft">
             {count(deck)} cards{deck.side.length ? ` · ${deck.side.reduce((n, e) => n + e.quantity, 0)} sideboard` : ''}
+            {deck.matches?.length ? ` · ${formatRecord(record(deck.matches))} in matches` : ''}
           </p>
         </div>
       </Link>

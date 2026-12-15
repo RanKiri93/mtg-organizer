@@ -152,6 +152,13 @@ describe('deck chat context', () => {
     expect(u).not.toMatch(/Stats now/);
   });
 
+  it('tells the chat the match record, and when it changes', () => {
+    const match = { id: 'x', at: 1, opponent: 'Tron', won: 0, lost: 2, note: '' };
+    const played = { ...meta, matches: [match, { ...match, id: 'y', won: 2, lost: 1 }, { ...match, id: 'z', opponent: 'Living End' }] };
+    expect(notesText(played)).toContain('1–2 overall; 1–1 vs Tron, 0–1 vs Living End.');
+    expect(deckUpdate(played, lists(), main, side, notesText(meta))).toContain('Match record');
+  });
+
   it('builds a short handoff prompt without card text', () => {
     const p = handoffPrompt(meta, main, side);
     expect(p).toMatch(/^I'd like to talk through my Magic: The Gathering deck "Burn" \(Modern\)/);

@@ -77,11 +77,11 @@ export function ManaBuildTab({ entries, format, colors, owned, onDone }: { entri
 
   const addOwned = async () => {
     setNote(undefined);
-    const keys = [...(owned ?? new Map())].filter(([, q]) => q > 0);
-    const cards = (await db.cards.bulkGet(keys.map(([k]) => k))).filter((c): c is Card => !!c && isLand(c) && !isBasicCard(c));
+    const keys = await db.collection.toCollection().primaryKeys();
+    const cards = (await db.cards.bulkGet(keys)).filter((c): c is Card => !!c && isLand(c) && !isBasicCard(c));
     // Lands whose identity fits the deck's colors and that make at least one of them (or fetch).
     const fits = cards.filter((c) => c.colorIdentity.every((x) => colors.includes(x)) && (landModel(c).fetch || [...landModel(c).colors].some((x) => colors.includes(x))));
-    const fresh = fits.filter((c) => !pool.some((p) => p.card.name === c.name));
+    const fresh = fits.filter((c, i) => !pool.some((p) => p.card.name === c.name) && fits.findIndex((x) => x.name === c.name) === i);
     setPool((p) => [...p, ...fresh.map((card) => ({ card, max: Math.min(4, owned?.get(card.key) ?? 1) }))]);
     setNote(fresh.length ? `Added ${fresh.length} land${fresh.length === 1 ? '' : 's'} from your collection.` : 'No other lands in your collection fit these colors.');
   };

@@ -5,7 +5,7 @@ import type { Card } from './scryfall';
 import { castability, type Castability } from './castability';
 import { costHalves } from './manaBase';
 import { landModel } from './lands';
-import { isLand, type ResolvedEntry } from './stats';
+import { fullLandNames, isLand, type ResolvedEntry } from './stats';
 
 export interface PoolLand {
   card: Card;
@@ -113,7 +113,8 @@ function initialBasics(spells: ResolvedEntry[], basics: Card[], n: number): Map<
 }
 
 export function buildManaBase(input: BuildInput, onProgress?: (done: number) => void): BuildResult | null {
-  const { entries, pool, basics, landCount } = input;
+  const { pool, basics, landCount } = input;
+  const entries = fullLandNames(input.entries);
   if (!basics.length && !pool.length) return null;
   let done = 0;
   const tick = () => onProgress?.(++done);

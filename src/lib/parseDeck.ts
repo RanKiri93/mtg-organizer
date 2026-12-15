@@ -1,3 +1,5 @@
+import { sameCardKey } from './scryfall';
+
 export interface DeckEntry {
   quantity: number;
   name: string;
@@ -16,6 +18,16 @@ const SECTION_HEADER =
 // "4 Lightning Bolt", "4x Lightning Bolt", "SB: 2 Blood Moon",
 // "4 Lightning Bolt (2X2) 117" (Arena/Moxfield set + collector number suffix).
 const CARD_LINE = /^(SB:\s*)?(\d+)\s*x?\s+(.+?)(?:\s+\([A-Z0-9]{2,6}\)(?:\s+\S+)?)?(?:\s+\*[A-Z]+\*)?\s*$/i;
+
+/**
+ * Two-part names as Scryfall writes them: "Fire/Ice" (MTGO) and "Fire//Ice"
+ * become "Fire // Ice". Two cards really do have slashes in their name.
+ */
+function tidyName(raw: string): string {
+  const name = raw.replace(/\s+/g, ' ').trim();
+  if (/^SP\/\/dr\b|\bChoco\/Mog\b/i.test(name)) return name;
+  return name.replace(/\s*\/\/?\s*/, ' // ');
+}
 
 interface Line {
   text: string;
@@ -41,8 +53,8 @@ export function parseDeck(text: string): ParsedDeck {
   const lastBlock = lines.length ? lines[lines.length - 1].block : 0;
   const implicitSideBlock = !hasSideHeader && !hasSections && lastBlock > 0 ? lastBlock : -1;
 
-  const main = new Map<string, number>();
-  const side = new Map<string, number>();
+  const main = new Map<string, DeckEntry>();
+  const side = new Map<string, DeckEntry>();
   const unparsed: string[] = [];
   let inSide = false;
 
@@ -62,12 +74,13 @@ export function parseDeck(text: string): ParsedDeck {
     }
     const [, sbPrefix, qty, name] = match;
     const target = sbPrefix || inSide || b === implicitSideBlock ? side : main;
-    const clean = name.replace(/\s+/g, ' ').replace(/\s*\/\/\s*/g, ' // ').trim();
-    target.set(clean, (target.get(clean) ?? 0) + Number(qty));
+    const clean = tidyName(name);
+    const key = sameCardKey(clean);
+    const hit = target.get(key);
+    target.set(key, { name: hit?.name ?? clean, quantity: (hit?.quantity ?? 0) + Number(qty) });
   }
 
-  const toList = (m: Map<string, number>) => [...m].map(([name, quantity]) => ({ name, quantity }));
-  return { main: toList(main), side: toList(side), unparsed };
+  return { main: [...main.values()], side: [...side.values()], unparsed };
 }
 
 export function formatDeck(main: DeckEntry[], side: DeckEntry[]): string {

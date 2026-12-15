@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import type { SideboardGuide } from '../../data/db';
+import { afterSideboarding, playableGuides } from '../../lib/guides';
 import type { ResolvedEntry } from '../../lib/stats';
 import { atLeast, cardsSeenByTurn, countWhere, deckSize, isLand, shuffledLibrary } from '../../lib/stats';
 import { Button, Panel, fieldClass, pct } from '../ui';
 import { useCardPreview } from '../CardPreview';
+import { GamePicker } from './GamePicker';
 
 interface DrawState {
   library: ResolvedEntry[];
@@ -34,7 +37,10 @@ function HandCard({ entry, index }: { entry: ResolvedEntry; index: number }) {
   );
 }
 
-export function DrawSimulator({ entries }: { entries: ResolvedEntry[] }) {
+export function DrawSimulator({ main, side, guides }: { main: ResolvedEntry[]; side: ResolvedEntry[]; guides: SideboardGuide[] }) {
+  const [guideId, setGuideId] = useState<string>();
+  const guide = playableGuides(guides).find((g) => g.id === guideId);
+  const entries = useMemo(() => (guide ? afterSideboarding(main, side, guide) : main), [main, side, guide]);
   const [onPlay, setOnPlay] = useState(true);
   const [state, setState] = useState<DrawState>(() => ({ library: shuffledLibrary(entries), drawn: 7, mulligans: 0, deal: 0 }));
 
@@ -79,6 +85,7 @@ export function DrawSimulator({ entries }: { entries: ResolvedEntry[] }) {
         <Button variant="ghost" onClick={() => setOnPlay((p) => !p)} aria-pressed={!onPlay}>
           {onPlay ? 'Switch to draw' : 'Switch to play'}
         </Button>
+        <GamePicker guides={guides} value={guide?.id} onChange={setGuideId} />
       </div>
       <Odds entries={entries} onPlay={onPlay} />
     </Panel>

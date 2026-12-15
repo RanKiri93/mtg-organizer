@@ -1,9 +1,10 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useMemo, useState } from 'react';
-import { db, type Deck, type DeckChat, type DeckRevision, type OwnedCard, type WishItem } from './db';
+import { db, type Deck, type DeckChat, type DeckRevision, type MatchResult, type OwnedCard, type WishItem } from './db';
 import { diffDeck, withoutEmpty } from '../lib/deckDiff';
-import { CARD_VERSION, cardKey, fetchCardsByName, type Card } from '../lib/scryfall';
+import { CARD_VERSION, cardKey, sameCardKey, fetchCardsByName, type Card } from '../lib/scryfall';
 import type { DeckEntry } from '../lib/parseDeck';
+import { OwnedMap } from '../lib/owned';
 import type { ResolvedEntry } from '../lib/stats';
 import { pushDeck, pushDeckDeleted, pushOwned, pushWish } from './sync';
 import { mergeWish, type WishLine } from '../lib/wishlist';
@@ -71,6 +72,22 @@ export async function saveDeckList(
   await pushStoredDeck(id);
   return changed;
 }
+
+/** Reads and writes in one step, so two results saved together are both kept. */
+async function changeMatches(deckId: string, change: (matches: MatchResult[]) => MatchResult[]) {
+  await db.transaction('rw', db.decks, async () => {
+    const deck = await db.decks.get(deckId);
+    if (!deck) throw new Error('Deck not found');
+    await db.decks.update(deckId, { matches: change(deck.matches ?? []), updatedAt: Date.now() });
+  });
+  await pushStoredDeck(deckId);
+}
+
+/** Adds a match result, or replaces the one with the same id. */
+export const saveMatch = (deckId: string, match: MatchResult) =>
+  changeMatches(deckId, (ms) => (ms.some((m) => m.id === match.id) ? ms.map((m) => (m.id === match.id ? match : m)) : [...ms, match]));
+
+export const deleteMatch = (deckId: string, matchId: string) => changeMatches(deckId, (ms) => ms.filter((m) => m.id !== matchId));
 
 export async function deleteDeck(id: string) {
   await db.decks.delete(id);
@@ -180,14 +197,33 @@ export async function setOwned(name: string, quantity: number) {
   pushOwned([{ key, name, quantity: Math.max(0, quantity) }], updatedAt);
 }
 
+/**
+ * Finds the stored row for a card, preferring the exact name over another
+ * spelling of it, so adding "Sink into Stupor" tops up the row for
+ * "Sink into Stupor // Soporific Springs" instead of starting a second one.
+ */
+function rowFinder<T extends { key: string }>(rows: T[]) {
+  const exact = new Map<string, T>();
+  const same = new Map<string, string>();
+  const add = (row: T) => {
+    exact.set(row.key, row);
+    if (!same.has(sameCardKey(row.key))) same.set(sameCardKey(row.key), row.key);
+  };
+  rows.forEach(add);
+  const find = (name: string) => exact.get(cardKey(name)) ?? exact.get(same.get(sameCardKey(name)) ?? '');
+  return Object.assign(find, { add });
+}
+
 export async function addToCollection(entries: DeckEntry[]) {
   const updatedAt = Date.now();
   const rows = await db.transaction('rw', db.collection, async () => {
+    const find = rowFinder(await db.collection.toArray());
     const totals = new Map<string, OwnedCard>();
     for (const e of entries) {
-      const key = cardKey(e.name);
-      const existing = totals.get(key) ?? (await db.collection.get(key));
-      totals.set(key, { key, name: e.name, quantity: (existing?.quantity ?? 0) + e.quantity, updatedAt });
+      const hit = find(e.name);
+      const row = { key: hit?.key ?? cardKey(e.name), name: hit?.name ?? e.name, quantity: (hit?.quantity ?? 0) + e.quantity, updatedAt };
+      find.add(row);
+      totals.set(row.key, row);
     }
     await db.collection.bulkPut([...totals.values()]);
     return [...totals.values()];
@@ -197,9 +233,10 @@ export async function addToCollection(entries: DeckEntry[]) {
 
 export const useCollection = () => useLiveQuery(() => db.collection.orderBy('key').toArray());
 
+/** Copies owned; `get` takes a name or key in any spelling. */
 export function useOwnedMap(): Map<string, number> | undefined {
   const rows = useCollection();
-  return useMemo(() => rows && new Map(rows.map((r: OwnedCard) => [r.key, r.quantity])), [rows]);
+  return useMemo(() => rows && new OwnedMap(rows), [rows]);
 }
 
 // --- Wish list -----------------------------------------------------------------
@@ -211,14 +248,16 @@ export async function addToWishlist(deckId: string | null, lines: WishLine[]) {
   if (!lines.length) return;
   const now = Date.now();
   const rows = await db.transaction('rw', db.wishlist, async () => {
-    const out: WishItem[] = [];
+    const find = rowFinder(await db.wishlist.toArray());
+    const out = new Map<string, WishItem>();
     for (const l of lines) {
-      const key = cardKey(l.name);
-      const row = mergeWish(await db.wishlist.get(key), key, deckId, l, now);
+      const hit = find(l.name);
+      const row = mergeWish(hit, hit?.key ?? cardKey(l.name), deckId, l, now);
       await db.wishlist.put(row);
-      out.push(row);
+      find.add(row);
+      out.set(row.key, row);
     }
-    return out;
+    return [...out.values()];
   });
   pushWish(rows);
 }

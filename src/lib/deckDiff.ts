@@ -1,4 +1,5 @@
 import type { DeckEntry } from './parseDeck';
+import { findCard, sameCardKey } from './scryfall';
 
 export type Board = 'main' | 'side';
 
@@ -9,19 +10,24 @@ export interface CardChange {
   delta: number;
 }
 
-const totals = (entries: DeckEntry[]) => {
-  const m = new Map<string, number>();
-  for (const e of entries) m.set(e.name, (m.get(e.name) ?? 0) + e.quantity);
+/** Copies per card, under the first spelling seen. */
+export const countCards = (entries: DeckEntry[]) => {
+  const m = new Map<string, DeckEntry>();
+  for (const e of entries) {
+    const key = sameCardKey(e.name);
+    const hit = m.get(key);
+    m.set(key, { name: hit?.name ?? e.name, quantity: (hit?.quantity ?? 0) + e.quantity });
+  }
   return m;
 };
 
 function diffBoard(before: DeckEntry[], after: DeckEntry[], board: Board): CardChange[] {
-  const a = totals(before);
-  const b = totals(after);
+  const a = countCards(before);
+  const b = countCards(after);
   const changes: CardChange[] = [];
-  for (const name of new Set([...a.keys(), ...b.keys()])) {
-    const delta = (b.get(name) ?? 0) - (a.get(name) ?? 0);
-    if (delta) changes.push({ name, board, delta });
+  for (const key of new Set([...a.keys(), ...b.keys()])) {
+    const delta = (b.get(key)?.quantity ?? 0) - (a.get(key)?.quantity ?? 0);
+    if (delta) changes.push({ name: (a.get(key) ?? b.get(key))!.name, board, delta });
   }
   // Removals first, then additions; alphabetical within each.
   return changes.sort((x, y) => Math.sign(x.delta) - Math.sign(y.delta) || x.name.localeCompare(y.name));
@@ -33,9 +39,9 @@ export function diffDeck(before: { main: DeckEntry[]; side: DeckEntry[] }, after
 
 /** Add `delta` copies of a card to a list, keeping its position; entries may drop to 0 (kept so the UI can show them struck through). */
 export function adjust(entries: DeckEntry[], name: string, delta: number): DeckEntry[] {
-  const i = entries.findIndex((e) => e.name === name);
-  if (i === -1) return delta > 0 ? [...entries, { name, quantity: delta }] : entries;
-  return entries.map((e, j) => (j === i ? { ...e, quantity: Math.max(0, e.quantity + delta) } : e));
+  const hit = findCard(entries, name);
+  if (!hit) return delta > 0 ? [...entries, { name, quantity: delta }] : entries;
+  return entries.map((e) => (e === hit ? { ...e, quantity: Math.max(0, e.quantity + delta) } : e));
 }
 
 export const withoutEmpty = (entries: DeckEntry[]) => entries.filter((e) => e.quantity > 0);

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { FORMATS, db, type Format } from '../data/db';
 import { createDeck, ensureCards, saveDeckList, useDeck } from '../data/repo';
-import { cardKey } from '../lib/scryfall';
+import { cardKey, findCard } from '../lib/scryfall';
 import { formatDeck, parseDeck, type DeckEntry } from '../lib/parseDeck';
 import { isLand } from '../lib/stats';
 import { CardSearch } from '../components/CardSearch';
@@ -54,7 +54,7 @@ export function DeckEditor() {
     const main = [...parsed.main];
     const side = [...parsed.side];
     const target = board === 'main' ? main : side;
-    const hit = target.find((e) => e.name === card);
+    const hit = findCard(target, card);
     if (hit) hit.quantity += 1;
     else target.push({ name: card, quantity: board === 'main' ? 4 : 1 });
     setList(formatDeck(main, side));

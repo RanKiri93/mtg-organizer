@@ -34,6 +34,16 @@ export interface DeckRevision {
   stats?: Omit<KeyNumbers, 'flood'> & { flood?: number; curve: number[] };
 }
 
+/** One match played with a deck, by games won and lost. */
+export interface MatchResult {
+  id: string;
+  at: number;
+  opponent: string;
+  won: number;
+  lost: number;
+  note: string;
+}
+
 /** What the player wants from a deck they're building from scratch. */
 export interface DeckBrief {
   /** The idea in the player's own words. */
@@ -71,6 +81,8 @@ export interface Deck {
   sideboardGuides: SideboardGuide[];
   /** Newest last. Optional because decks saved before history existed don't have it. */
   history?: DeckRevision[];
+  /** Logged match results, in no particular order. Missing until the first one. */
+  matches?: MatchResult[];
   createdAt: number;
   updatedAt: number;
 }

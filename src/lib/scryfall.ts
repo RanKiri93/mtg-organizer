@@ -73,6 +73,17 @@ async function throttledFetch(url: string, init?: RequestInit): Promise<Response
 
 export const cardKey = (name: string) => name.trim().toLowerCase();
 
+/**
+ * One key for a card however its name is written. Two-part cards go by their
+ * full name on Scryfall ("Sink into Stupor // Soporific Springs") but by the
+ * front alone in most exported lists, so names are compared with this key.
+ */
+export const sameCardKey = (name: string) => cardKey(name).split(' // ')[0];
+export const sameCard = (a: string, b: string) => sameCardKey(a) === sameCardKey(b);
+
+/** A card's line in a list: the one spelled the same if there is one (older decks can hold both spellings), else any spelling. */
+export const findCard = <T extends { name: string }>(list: T[], name: string) => list.find((e) => e.name === name) ?? list.find((e) => sameCard(e.name, name));
+
 function toCard(c: ScryfallCard): Card {
   const front = c.card_faces?.[0];
   const faces = c.card_faces ?? [];

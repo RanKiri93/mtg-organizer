@@ -6,7 +6,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import type { WishItem } from '../data/db';
 import { addToWishlist, gotWish, resolveCards, setWishQuantity, useDecks, useOwnedMap, useResolvedEntries, useWishlist } from '../data/repo';
-import type { Card } from '../lib/scryfall';
+import { sameCard, type Card } from '../lib/scryfall';
 import { cardmarketLink, money, totals, unitPrice, wishText } from '../lib/wishlist';
 import { CardSearch } from '../components/CardSearch';
 import { Button, Panel } from '../components/ui';
@@ -87,7 +87,7 @@ export function WishlistPage() {
   const deckName = (id: string) => deckById.get(id)?.name ?? null;
   const inDeck = (id: string, key: string) => {
     const d = deckById.get(id);
-    return !!d && [...d.main, ...d.side].some((e) => e.name.trim().toLowerCase() === key && e.quantity > 0);
+    return !!d && [...d.main, ...d.side].some((e) => sameCard(e.name, key) && e.quantity > 0);
   };
 
   const list = items ?? [];

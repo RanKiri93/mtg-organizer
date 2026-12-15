@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
 import type { Deck, SideboardGuide } from '../../data/db';
 import { updateDeck } from '../../data/repo';
 import type { DeckEntry } from '../../lib/parseDeck';
 import { Button, Panel, fieldClass } from '../ui';
-import { fixGuide, staleLines } from '../../lib/guides';
+import { against, formatRecord, record } from '../../lib/matches';
+import { fixGuide, playableGuides, staleLines } from '../../lib/guides';
 
 const sum = (es: DeckEntry[]) => es.reduce((n, e) => n + e.quantity, 0);
 
@@ -125,6 +127,8 @@ export function SideboardGuides({ deck }: { deck: Deck }) {
   const [editing, setEditing] = useState<'new' | 'current' | null>(null);
   const active = guides.find((g) => g.id === activeId) ?? guides[0];
 
+  const played = active ? against(deck.matches ?? [], active.opponent) : [];
+
   const tabs = (
     <div role="tablist" aria-label="Matchup" className="flex flex-wrap gap-1.5">
       {guides.map((g) => {
@@ -164,14 +168,22 @@ export function SideboardGuides({ deck }: { deck: Deck }) {
       ) : active ? (
         <div role="tabpanel">
           <StaleWarning deck={deck} guide={active} />
+          {played.length > 0 && <p className="m-0 mb-3 text-[13px] text-muted">{`Your record in this matchup: ${formatRecord(record(played))}`}</p>}
           <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-4">
             <Swaps kind="in" entries={active.in} />
             <Swaps kind="out" entries={active.out} />
           </div>
           {active.notes && <p className="mb-0 mt-4 whitespace-pre-line text-sm text-soft">{active.notes}</p>}
-          <Button variant="ghost" className="-ml-3 mt-3" onClick={() => setEditing('current')}>
-            Edit matchup
-          </Button>
+          <div className="-ml-3 mt-3 flex flex-wrap">
+            <Button variant="ghost" onClick={() => setEditing('current')}>
+              Edit matchup
+            </Button>
+            {playableGuides([active]).length > 0 && (
+              <Link to={`/decks/${deck.id}/playtest?plan=${active.id}`} className="inline-flex min-h-11 items-center rounded-full px-5 text-[15px] font-semibold text-soft no-underline hover:bg-raised">
+                Playtest sideboarded
+              </Link>
+            )}
+          </div>
         </div>
       ) : (
         <p className="m-0 text-soft">{deck.side.length ? 'No matchups yet. Add one to plan your swaps.' : 'Add a sideboard to the decklist to plan swaps.'}</p>

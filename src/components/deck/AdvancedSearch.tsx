@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { cacheCards } from '../../data/repo';
 import { FORMATS } from '../../data/db';
-import { searchPage, type Card, type SearchOrder } from '../../lib/scryfall';
+import { findCard, searchPage, type Card, type SearchOrder } from '../../lib/scryfall';
 import { EMPTY_FILTERS, activeCount, buildQuery, type ColorMode, type SearchFilters } from '../../lib/searchQuery';
 import type { Board } from '../../lib/deckDiff';
 import { ManaCost } from '../ManaCost';
@@ -344,7 +344,7 @@ export function AdvancedSearch({ open, onClose, format, colors, owned }: { open:
     if (!open && d.open) d.close();
   }, [open]);
 
-  const qty = (board: Board, name: string) => editor.lists[board].find((e) => e.name === name)?.quantity ?? 0;
+  const qty = (board: Board, name: string) => findCard(editor.lists[board], name)?.quantity ?? 0;
   const add = async (card: Card, board: Board) => {
     await cacheCards([card]);
     editor.add(card.name, board);

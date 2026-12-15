@@ -1,6 +1,7 @@
 // Draft editing of a deck's card lists: every edit is one undoable step.
 import type { DeckEntry } from './parseDeck';
 import { adjust, type Board, type CardChange } from './deckDiff';
+import { findCard, sameCardKey } from './scryfall';
 
 export interface Lists {
   main: DeckEntry[];
@@ -39,7 +40,7 @@ export type DraftAction =
 export const startDraft = (lists: Lists): DraftState => ({ lists, swaps: [], past: [], future: [] });
 
 const bump = (lists: Lists, name: string, board: Board, delta: number): Lists => ({ ...lists, [board]: adjust(lists[board], name, delta) });
-const qty = (lists: Lists, ref: CardRef) => lists[ref.board].find((e) => e.name === ref.name)?.quantity ?? 0;
+const qty = (lists: Lists, ref: CardRef) => findCard(lists[ref.board], ref.name)?.quantity ?? 0;
 
 function step(state: DraftState, next: Snapshot): DraftState {
   return { ...next, past: [...state.past, { lists: state.lists, swaps: state.swaps }], future: [] };
@@ -88,11 +89,12 @@ export interface PairedChange {
  * stand) and the remaining single changes.
  */
 export function pairChanges(changes: CardChange[], swaps: SwapPair[]): { pairs: PairedChange[]; singles: CardChange[] } {
-  const left = new Map(changes.map((c) => [`${c.board}|${c.name}`, c.delta]));
+  const keyOf = (c: CardRef) => `${c.board}|${sameCardKey(c.name)}`;
+  const left = new Map(changes.map((c) => [keyOf(c), c.delta]));
   const tally = new Map<string, PairedChange>();
   for (const s of swaps) {
-    const o = `${s.out.board}|${s.out.name}`;
-    const i = `${s.in.board}|${s.in.name}`;
+    const o = keyOf(s.out);
+    const i = keyOf(s.in);
     if ((left.get(o) ?? 0) >= 0 || (left.get(i) ?? 0) <= 0) continue;
     left.set(o, left.get(o)! + 1);
     left.set(i, left.get(i)! - 1);
@@ -103,7 +105,7 @@ export function pairChanges(changes: CardChange[], swaps: SwapPair[]): { pairs: 
     tally.set(key, p);
   }
   const singles = changes
-    .map((c) => ({ ...c, delta: left.get(`${c.board}|${c.name}`) ?? 0 }))
+    .map((c) => ({ ...c, delta: left.get(keyOf(c)) ?? 0 }))
     .filter((c) => c.delta !== 0);
   return { pairs: [...tally.values()], singles };
 }

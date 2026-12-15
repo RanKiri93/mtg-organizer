@@ -1,32 +1,132 @@
-import { useMemo, useState } from 'react';
-import { addToCollection, ensureCards, setOwned, useCollection } from '../data/repo';
+import { memo, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router';
+import { addToCollection, ensureCards, setOwned, useCollection, useDecks, useResolvedEntries } from '../data/repo';
+import { collectionRows, filterRows, sortRows, type CollectionFilter, type CollectionRow, type CollectionSort } from '../lib/collection';
 import { parseDeck } from '../lib/parseDeck';
+import type { Card } from '../lib/scryfall';
+import { money, totals, unitPrice } from '../lib/wishlist';
+import { useCardPreview, useTapPreview } from '../components/CardPreview';
 import { CardSearch } from '../components/CardSearch';
 import { Button, Panel, fieldClass } from '../components/ui';
 
+const round = 'size-9 shrink-0 cursor-pointer rounded-full border-0 bg-raised text-bone hover:bg-line';
+const chip = (on: boolean) => `min-h-9 cursor-pointer rounded-full border px-3.5 text-[13px] ${on ? 'border-bone bg-bone font-semibold text-ink' : 'border-line bg-transparent text-soft hover:bg-raised'}`;
+
+const FILTERS: [CollectionFilter, string][] = [
+  ['all', 'All'],
+  ['used', 'In a deck'],
+  ['unused', 'Not in any deck'],
+  ['short', 'Not enough for all decks'],
+];
+
+const EMPTY: Record<CollectionFilter, string> = {
+  all: 'No matches.',
+  used: 'None of these cards are in a deck.',
+  unused: 'Every one of these cards is in a deck.',
+  short: 'You own enough copies of these cards to have all your decks built at once.',
+};
+
+/** Card data for the owned cards. Keeps what it had while a newly added card loads, so prices don't blink. */
+function useCardsFor(rows: { key: string; name: string }[] | undefined) {
+  const names = rows?.map((r) => r.name).join('\n');
+  // Only the names matter here: changing a quantity shouldn't look every card up again.
+  const entries = useMemo(() => (names ? names.split('\n').map((name) => ({ name, quantity: 1 })) : undefined), [names]);
+  const { entries: resolved, error } = useResolvedEntries(entries);
+  const [cards, setCards] = useState<Map<string, Card>>(() => new Map());
+  useEffect(() => {
+    if (resolved) setCards(new Map(resolved.flatMap((e) => (e.card ? [[e.card.key, e.card] as const] : []))));
+  }, [resolved]);
+  return { cards, error };
+}
+
+const Row = memo(function Row({ item: { row, card, uses, needed, short } }: { item: CollectionRow }) {
+  const preview = useCardPreview(card?.image);
+  const tap = useTapPreview(card?.image);
+  const price = unitPrice(card);
+  return (
+    // Rows off screen are skipped until scrolled to, so a collection of thousands stays quick.
+    <li className="flex items-center gap-2.5 border-b border-raised py-2 text-sm [contain-intrinsic-size:auto_62px] [content-visibility:auto]">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex items-baseline gap-2">
+          {tap ? (
+            <button type="button" onClick={tap} className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[15px] text-bone">
+              {row.name}
+            </button>
+          ) : (
+            <span {...preview} className="min-w-0 truncate text-[15px]">
+              {row.name}
+            </span>
+          )}
+          {price && <span className="shrink-0 text-[12px] tabular-nums text-muted">{money(price)}</span>}
+        </div>
+        {uses.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 text-[12px]">
+            {uses.map((u) => (
+              <Link key={u.deckId} to={`/decks/${u.deckId}`} className="max-w-full truncate rounded-full bg-raised px-2 py-0.5 text-soft no-underline hover:bg-line">
+                {`${u.quantity} in ${u.name}`}
+              </Link>
+            ))}
+            {short > 0 && (
+              <span className="rounded-full bg-warn-bg px-2 py-0.5 text-warn" title={uses.length > 1 ? `Your decks use ${needed} copies between them` : `This deck uses ${needed} copies`}>
+                {`${short} more needed`}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+      <button type="button" aria-label={`Remove one ${row.name}`} className={round} onClick={() => setOwned(row.name, row.quantity - 1)}>
+        −
+      </button>
+      <span className="w-6 shrink-0 text-center tabular-nums">{row.quantity}</span>
+      <button type="button" aria-label={`Add one ${row.name}`} className={round} onClick={() => setOwned(row.name, row.quantity + 1)}>
+        +
+      </button>
+    </li>
+  );
+});
+
 export function CollectionPage() {
   const rows = useCollection();
+  const decks = useDecks();
+  const { cards, error } = useCardsFor(rows);
   const [bulk, setBulk] = useState('');
-  const [filter, setFilter] = useState('');
+  const [text, setText] = useState('');
+  const [filter, setFilter] = useState<CollectionFilter>('all');
+  const [sort, setSort] = useState<CollectionSort>('name');
   const [message, setMessage] = useState<string>();
+  const [importing, setImporting] = useState(false);
 
-  const shown = useMemo(() => rows?.filter((r) => r.key.includes(filter.trim().toLowerCase())) ?? [], [rows, filter]);
-  const total = rows?.reduce((n, r) => n + r.quantity, 0) ?? 0;
+  const all = useMemo(() => collectionRows(rows ?? [], decks ?? [], cards), [rows, decks, cards]);
+  const search = useDeferredValue(text);
+  const shown = useMemo(() => sortRows(filterRows(all, filter, search), sort), [all, filter, search, sort]);
+  const count = (list: CollectionRow[]) => list.reduce((n, r) => n + r.row.quantity, 0);
+  const worth = (list: CollectionRow[]) => totals(list.map((r) => r.row), cards).map(money).join(' + ');
+  const summary = (list: CollectionRow[]) => [`${count(list)} card${count(list) === 1 ? '' : 's'}`, `${list.length} unique`, worth(list)].filter(Boolean).join(' · ');
 
   const importBulk = async () => {
-    const { main, side } = parseDeck(bulk);
+    const { main, side, unparsed } = parseDeck(bulk);
     const entries = [...main, ...side];
-    if (!entries.length) return;
+    if (!entries.length) {
+      setMessage('No cards found. Put a number in front of each name, like "4 Lightning Bolt".');
+      return;
+    }
+    setImporting(true);
     setMessage('Checking names with Scryfall…');
     try {
       const notFound = await ensureCards(entries.map((e) => e.name));
       const bad = new Set(notFound.map((n) => n.toLowerCase()));
-      const good = entries.filter((e) => !bad.has(e.name.toLowerCase()));
+      const isBad = (e: { name: string }) => bad.has(e.name.toLowerCase());
+      const good = entries.filter((e) => !isBad(e));
       await addToCollection(good);
-      setBulk('');
-      setMessage(`Added ${good.reduce((n, e) => n + e.quantity, 0)} cards.${notFound.length ? ` Skipped unknown names: ${notFound.join(', ')}` : ''}`);
+      // What couldn't be added stays in the box, ready to be corrected and added again.
+      const left = [...entries.filter(isBad).map((e) => `${e.quantity} ${e.name}`), ...unparsed];
+      setBulk(left.join('\n'));
+      const added = good.reduce((n, e) => n + e.quantity, 0);
+      setMessage(`Added ${added} card${added === 1 ? '' : 's'}.${left.length ? ` ${left.length} line${left.length === 1 ? ' wasn’t' : 's weren’t'} recognised and ${left.length === 1 ? 'is' : 'are'} still in the box to fix.` : ''}`);
     } catch (e) {
       setMessage((e as Error).message);
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -34,19 +134,19 @@ export function CollectionPage() {
     <div className="flex flex-col gap-4">
       <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
         <h1 className="m-0 font-display text-[clamp(44px,7vw,88px)] font-extrabold leading-[0.95] tracking-tight">Collection</h1>
-        <span className="text-muted">{`${total} cards · ${rows?.length ?? 0} unique`}</span>
+        {rows && <span className="text-muted">{summary(all)}</span>}
       </div>
 
-      <div className="flex flex-wrap gap-4">
-        <Panel title="Add cards" className="flex-[1_1_340px]">
+      <div className="flex flex-wrap items-start gap-4">
+        <Panel title="Add cards" className="flex-[1_1_300px]">
           <div className="flex flex-col gap-4">
             <CardSearch label="Add one copy" onPick={(name) => addToCollection([{ name, quantity: 1 }])} />
             <label className="block">
               <span className="mb-1.5 block text-[13px] text-muted">Or paste a list ("4 Lightning Bolt" per line)</span>
-              <textarea className={`${fieldClass} min-h-40 font-mono text-sm`} value={bulk} onChange={(e) => setBulk(e.target.value)} spellCheck={false} />
+              <textarea className={`${fieldClass} min-h-40 font-mono text-sm`} value={bulk} onChange={(e) => setBulk(e.target.value)} readOnly={importing} spellCheck={false} />
             </label>
             <div className="flex flex-wrap items-center gap-3">
-              <Button onClick={importBulk} disabled={!bulk.trim()}>
+              <Button onClick={importBulk} disabled={importing || !bulk.trim()}>
                 Add to collection
               </Button>
               {message && (
@@ -60,26 +160,44 @@ export function CollectionPage() {
 
         <Panel
           title="Owned"
-          action={<input aria-label="Filter collection" className={`${fieldClass} w-56`} placeholder="Filter…" value={filter} onChange={(e) => setFilter(e.target.value)} />}
-          className="flex-[2_1_480px]"
+          action={<input aria-label="Filter collection" className={`${fieldClass} max-w-56`} placeholder="Filter by name…" value={text} onChange={(e) => setText(e.target.value)} />}
+          className="flex-[2.5_1_480px] max-sm:basis-full"
         >
-          {shown.length === 0 ? (
-            <p className="m-0 text-soft">{rows?.length ? 'No matches.' : 'Nothing here yet. Cards you add show up here, and decks mark what you still need.'}</p>
+          {rows && rows.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center gap-1.5">
+              {!!decks?.length &&
+                FILTERS.map(([key, label]) => (
+                  <button key={key} type="button" aria-pressed={filter === key} className={chip(filter === key)} onClick={() => setFilter(key)}>
+                    {label}
+                  </button>
+                ))}
+              <select aria-label="Sort collection" className="ml-auto min-h-9 cursor-pointer rounded-full border border-line bg-panel px-3 text-[13px] text-soft" value={sort} onChange={(e) => setSort(e.target.value as CollectionSort)}>
+                <option value="name">Name</option>
+                <option value="price">Highest price</option>
+              </select>
+            </div>
+          )}
+          {error && (
+            <p role="alert" className="m-0 mb-3 text-sm text-minus">
+              Couldn't reach Scryfall, so some prices may be missing.
+            </p>
+          )}
+          {!rows ? (
+            <p className="m-0 text-muted">Loading…</p>
+          ) : shown.length === 0 ? (
+            <p className="m-0 text-soft">{rows.length ? (search.trim() ? EMPTY.all : EMPTY[filter]) : 'Nothing here yet. Cards you add show up here, and decks mark what you still need.'}</p>
           ) : (
-            <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-x-6 p-0">
-              {shown.map((r) => (
-                <li key={r.key} className="flex items-center gap-3 border-b border-raised py-1.5 text-sm">
-                  <span className="min-w-0 flex-1 truncate">{r.name}</span>
-                  <button type="button" aria-label={`Remove one ${r.name}`} className="size-9 cursor-pointer rounded-full border-0 bg-raised text-bone hover:bg-line" onClick={() => setOwned(r.name, r.quantity - 1)}>
-                    −
-                  </button>
-                  <span className="w-6 text-center tabular-nums">{r.quantity}</span>
-                  <button type="button" aria-label={`Add one ${r.name}`} className="size-9 cursor-pointer rounded-full border-0 bg-raised text-bone hover:bg-line" onClick={() => setOwned(r.name, r.quantity + 1)}>
-                    +
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <>
+              {shown.length < all.length && <p className="m-0 mb-1 text-[13px] text-muted">{summary(shown)}</p>}
+              <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-x-6 p-0">
+                {shown.map((r) => (
+                  <Row key={r.row.key} item={r} />
+                ))}
+              </ul>
+              <p className="m-0 mt-3 text-[12px] text-muted">
+                Prices are for one copy of the printing Scryfall shows by default, refreshed weekly, so your own copies may be worth more or less.
+              </p>
+            </>
           )}
         </Panel>
       </div>

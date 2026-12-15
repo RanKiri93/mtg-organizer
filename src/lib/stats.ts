@@ -7,6 +7,9 @@ export interface ResolvedEntry extends DeckEntry {
 
 export const isLand = (c?: Card) => !!c && /\bLand\b/.test(c.typeLine.split('//')[0]);
 
+/** Lands under their full name, so a land the deck lists by its front face matches the same land as a candidate. */
+export const fullLandNames = (entries: ResolvedEntry[]) => entries.map((e) => (e.card && isLand(e.card) ? { ...e, name: e.card.name } : e));
+
 export const CARD_TYPES = ['Creature', 'Planeswalker', 'Instant', 'Sorcery', 'Artifact', 'Enchantment', 'Battle', 'Land'] as const;
 export type CardType = (typeof CARD_TYPES)[number];
 

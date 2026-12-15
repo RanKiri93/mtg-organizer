@@ -1,5 +1,5 @@
 // Numbers for decks being built from scratch.
-import { cardKey, type Card } from './scryfall';
+import { sameCardKey, type Card } from './scryfall';
 import { isLand, type ResolvedEntry } from './stats';
 import { isBasicLand, type WishLine } from './wishlist';
 import { checkDeck, problems } from './legality';
@@ -9,16 +9,17 @@ import type { DeckBrief } from '../data/db';
 
 /** What the deck costs to buy: basics are free, and owned copies too when the brief says so. */
 export function deckCost(entries: ResolvedEntry[], owned: Map<string, number> | undefined, ownedFree: boolean): { cost: number; unpriced: number } {
-  const copies = new Map<string, { quantity: number; card: ResolvedEntry['card'] }>();
+  const copies = new Map<string, { name: string; quantity: number; card: ResolvedEntry['card'] }>();
   for (const e of entries) {
-    const hit = copies.get(e.name);
-    copies.set(e.name, { quantity: (hit?.quantity ?? 0) + e.quantity, card: e.card ?? hit?.card });
+    const key = sameCardKey(e.name);
+    const hit = copies.get(key);
+    copies.set(key, { name: hit?.name ?? e.name, quantity: (hit?.quantity ?? 0) + e.quantity, card: e.card ?? hit?.card });
   }
   let cost = 0;
   let unpriced = 0;
-  for (const [name, { quantity, card }] of copies) {
+  for (const [key, { name, quantity, card }] of copies) {
     if (isBasicLand(name, card)) continue;
-    const toBuy = ownedFree ? Math.max(0, quantity - (owned?.get(cardKey(name)) ?? 0)) : quantity;
+    const toBuy = ownedFree ? Math.max(0, quantity - (owned?.get(key) ?? 0)) : quantity;
     if (!toBuy) continue;
     if (card?.priceUsd === undefined) unpriced += toBuy;
     else cost += card.priceUsd * toBuy;
@@ -131,13 +132,13 @@ export function finishChecks(main: ResolvedEntry[], side: ResolvedEntry[], forma
 
 /**
  * The copies still to buy for the whole deck: not owned, not basic lands, and
- * not already on the wish list for this deck (`wished`, by card key).
+ * not already on the wish list for this deck (`wished`, by sameCardKey).
  */
 export function cardsToBuy(entries: ResolvedEntry[], owned: Map<string, number> | undefined, wished: Map<string, number>): (WishLine & { card?: Card })[] {
   const copies = new Map<string, { name: string; quantity: number; card?: Card }>();
   for (const e of entries) {
     if (e.quantity <= 0) continue;
-    const key = cardKey(e.name);
+    const key = sameCardKey(e.name);
     const hit = copies.get(key);
     copies.set(key, { name: e.card?.name ?? e.name, quantity: (hit?.quantity ?? 0) + e.quantity, card: e.card ?? hit?.card });
   }

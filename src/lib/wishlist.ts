@@ -48,7 +48,7 @@ export function unitPrice(card: Pick<Card, 'priceEur' | 'priceUsd'> | undefined)
 export const money = (p: { amount: number; currency: string }) => `${p.currency}${p.amount.toFixed(2)}`;
 
 /** Totals per currency, so euros and dollars are never added together. */
-export function totals(items: WishItem[], cards: Map<string, Card | undefined>): { currency: '€' | '$'; amount: number }[] {
+export function totals(items: Pick<WishItem, 'key' | 'quantity'>[], cards: Map<string, Card | undefined>): { currency: '€' | '$'; amount: number }[] {
   const sum = new Map<'€' | '$', number>();
   for (const it of items) {
     const p = unitPrice(cards.get(it.key));

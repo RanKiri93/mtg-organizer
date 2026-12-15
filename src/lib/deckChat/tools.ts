@@ -11,7 +11,7 @@ import { checkDeck, problems } from '../legality';
 import { landAdvice, landCount } from '../landCount';
 import { manaBase } from '../manaBase';
 import { keyNumbers, type ResolvedEntry } from '../stats';
-import { cardKey, type Card } from '../scryfall';
+import { cardKey, findCard, type Card } from '../scryfall';
 import { cardLine } from './context';
 import type { DeckBrief } from '../../data/db';
 import { SLOTS, SLOT_NAMES, deckCost, fillSlots, type SlotKey } from '../buildPlan';
@@ -230,7 +230,7 @@ export function parseDirections(v: unknown): Direction[] | string {
 export function applyChanges(lists: Lists, changes: CardChange[]): Lists | string {
   let next = { main: [...lists.main], side: [...lists.side] };
   for (const c of changes) {
-    const have = next[c.board].find((e) => e.name === c.name)?.quantity ?? 0;
+    const have = findCard(next[c.board], c.name)?.quantity ?? 0;
     if (c.delta < 0 && have < -c.delta) return `can't remove ${-c.delta} ${c.name} from the ${c.board === 'main' ? 'main deck' : 'sideboard'}: it has ${have}`;
     next = { ...next, [c.board]: adjust(next[c.board], c.name, c.delta) };
   }
@@ -271,7 +271,7 @@ export interface GuideDraft {
 /**
  * A sideboard plan from model output, checked against the deck: IN from the
  * sideboard, OUT from the main deck, within the copies there are, balanced.
- * Names are matched without regard to case and given the deck's spelling.
+ * Names are matched without regard to case or a missing back face, and given the deck's spelling.
  */
 export function parseGuide(input: Record<string, unknown>, lists: Lists): GuideDraft | string {
   if (!isStr(input.opponent)) return 'opponent is required';
@@ -280,7 +280,7 @@ export function parseGuide(input: Record<string, unknown>, lists: Lists): GuideD
     const out = new Map<string, number>();
     for (const l of v) {
       if (!isObj(l) || !isStr(l.name) || !Number.isInteger(l.quantity) || (l.quantity as number) < 1) return `each line needs a name and a quantity of at least 1; got ${JSON.stringify(l)}`;
-      const entry = pool.find((e) => e.name.toLowerCase() === (l.name as string).trim().toLowerCase());
+      const entry = findCard(pool, l.name as string);
       if (!entry) return `${l.name} isn't in the ${where}`;
       out.set(entry.name, (out.get(entry.name) ?? 0) + (l.quantity as number));
       if (out.get(entry.name)! > entry.quantity) return `the ${where} has only ${entry.quantity} ${entry.name}`;
