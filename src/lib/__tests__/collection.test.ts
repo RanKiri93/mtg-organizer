@@ -32,6 +32,14 @@ describe('collection rows', () => {
     expect(get('Island')).toMatchObject({ needed: 10, short: 0 });
   });
 
+  it('lets copies of one deck share their cards', () => {
+    const copy = (id: string, n: number) => ({ ...deck(id, [[n, 'Opt']]), copyOf: 'a' });
+    const opt = (decks: Parameters<typeof collectionRows>[1]) => collectionRows([own('Opt', 4)], decks, new Map())[0];
+    expect(opt([deck('a', [[4, 'Opt']]), copy('a2', 3)])).toMatchObject({ needed: 4, short: 0 });
+    // The original may have been deleted; an unrelated deck still needs its own.
+    expect(opt([copy('a2', 3), copy('a3', 4), deck('b', [[2, 'Opt']])])).toMatchObject({ needed: 6, short: 2 });
+  });
+
   it('filters by use and by name', () => {
     expect(names(filterRows(rows, 'used'))).toEqual(['Lightning Bolt', 'Island', FULL]);
     expect(names(filterRows(rows, 'unused'))).toEqual(['Opt', 'Shock']);

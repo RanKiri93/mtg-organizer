@@ -7,6 +7,7 @@ import type { DeckEntry } from '../lib/parseDeck';
 import { OwnedMap } from '../lib/owned';
 import type { ResolvedEntry } from '../lib/stats';
 import { pushDeck, pushDeckDeleted, pushOwned, pushWish } from './sync';
+import { planImport, planUndo, type ImportMode, type OwnedChange } from '../lib/importCollection';
 import { mergeWish, type WishLine } from '../lib/wishlist';
 
 const CARD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -32,6 +33,18 @@ export async function createDeck(input: NewDeck): Promise<string> {
   await db.decks.add(deck);
   pushDeck(deck);
   return deck.id;
+}
+
+/**
+ * A copy to try changes on: same cards, notes and sideboard plans, but its own
+ * history and no match results, which were played with the original.
+ */
+export async function copyDeck(id: string, name: string): Promise<string> {
+  const deck = await db.decks.get(id);
+  if (!deck) throw new Error('Deck not found');
+  const { id: _id, createdAt: _c, updatedAt: _u, matches: _m, history: _h, ...rest } = deck;
+  const note = `Copied from ${deck.name}`;
+  return createDeck({ ...rest, name, copyOf: deck.copyOf ?? deck.id, history: [{ id: crypto.randomUUID(), at: Date.now(), note, changes: [] }] });
 }
 
 export async function updateDeck(id: string, changes: Partial<Omit<Deck, 'id' | 'createdAt'>>) {
@@ -107,7 +120,7 @@ export const useDeck = (id: string | undefined) =>
  * Make sure every named card is in the local cache, fetching missing or stale
  * ones from Scryfall. Returns the names Scryfall couldn't find.
  */
-export async function ensureCards(names: string[]): Promise<string[]> {
+export async function ensureCards(names: string[], onProgress?: (done: number, total: number) => void): Promise<string[]> {
   const keys = [...new Set(names.map(cardKey))];
   const cached = await db.cards.bulkGet(keys);
   const stale = keys.filter((_, i) => !cached[i] || cached[i]!.v !== CARD_VERSION || Date.now() - cached[i]!.fetchedAt > CARD_TTL_MS);
@@ -116,7 +129,7 @@ export async function ensureCards(names: string[]): Promise<string[]> {
   const wanted = names.filter((n, i, all) => stale.includes(cardKey(n)) && all.findIndex((m) => cardKey(m) === cardKey(n)) === i);
   // The batch endpoint finds split/MDFC cards by their front face only ("Fire", not "Fire // Ice").
   const query = new Map(wanted.map((n) => [n.split(' // ')[0], n]));
-  const { found, notFound: missedFronts } = await fetchCardsByName([...query.keys()]);
+  const { found, notFound: missedFronts } = await fetchCardsByName([...query.keys()], onProgress);
   const notFound = missedFronts.map((f) => query.get(f) ?? f);
 
   // Scryfall returns canonical names ("Delver of Secrets // Insectile Aberration"),
@@ -230,6 +243,24 @@ export async function addToCollection(entries: DeckEntry[]) {
   });
   pushOwned(rows, updatedAt);
 }
+
+/** Plans and writes in one step, so the changes returned are exactly the ones made. */
+async function changeOwned(plan: (rows: OwnedCard[]) => OwnedChange[]): Promise<OwnedChange[]> {
+  const updatedAt = Date.now();
+  const changes = await db.transaction('rw', db.collection, async () => {
+    const list = plan(await db.collection.toArray());
+    await db.collection.bulkPut(list.filter((c) => c.after > 0).map((c) => ({ key: c.key, name: c.name, quantity: c.after, updatedAt })));
+    await db.collection.bulkDelete(list.filter((c) => c.after <= 0).map((c) => c.key));
+    return list;
+  });
+  pushOwned(changes.map((c) => ({ key: c.key, name: c.name, quantity: c.after })), updatedAt);
+  return changes;
+}
+
+/** Brings in a whole collection. Returns what changed, for undoImport. */
+export const importCollection = (entries: DeckEntry[], mode: ImportMode) => changeOwned((rows) => planImport(rows, entries, mode));
+
+export const undoImport = (done: OwnedChange[]) => changeOwned((rows) => planUndo(rows, done));
 
 export const useCollection = () => useLiveQuery(() => db.collection.orderBy('key').toArray());
 

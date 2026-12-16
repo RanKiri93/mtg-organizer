@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link, useBlocker, useNavigate, useParams } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
-import { addToWishlist, deleteDeck, saveDeckList, updateDeck, useCard, useDeck, useOwnedMap, useResolvedEntries } from '../data/repo';
+import { addToWishlist, copyDeck, deleteDeck, saveDeckList, updateDeck, useCard, useDeck, useOwnedMap, useResolvedEntries } from '../data/repo';
 import { countCards, withoutEmpty } from '../lib/deckDiff';
 import { checkDeck, problems } from '../lib/legality';
 import { staleLines } from '../lib/guides';
 import { isBasicLand } from '../lib/wishlist';
 import { curveCounts, isLand, keyNumbers, type ResolvedEntry } from '../lib/stats';
-import { Button, Chip } from '../components/ui';
+import { Chip } from '../components/ui';
 import { CurvePanel, KeyStats } from '../components/deck/DeckStats';
 import { DrawSimulator } from '../components/deck/DrawSimulator';
 import { SideboardGuides } from '../components/deck/SideboardGuides';
@@ -20,6 +20,7 @@ import { ManaBase } from '../components/deck/ManaBase';
 import { DeckChat } from '../components/deck/DeckChat';
 import { BuildBrief } from '../components/deck/BuildBrief';
 import { ExportMenu } from '../components/deck/ExportMenu';
+import { DeckMenu } from '../components/deck/DeckMenu';
 import { EditorProvider, useDeckEditorState, useEditorShortcuts, type HoverChange } from '../components/deck/editor';
 import { ManaRing, colorShares, deckThemeVars, useArtColor } from '../components/deck/palette';
 
@@ -39,8 +40,13 @@ function applyHover(main: ResolvedEntry[], side: ResolvedEntry[], h: HoverChange
   return undefined;
 }
 
+/** Keyed by deck, so going straight from one deck to another (a fresh copy, say) starts clean. */
 export function DeckPage() {
   const { id } = useParams();
+  return <DeckView key={id} id={id} />;
+}
+
+function DeckView({ id }: { id: string | undefined }) {
   const deck = useDeck(id);
   const navigate = useNavigate();
   const editor = useDeckEditorState(deck);
@@ -60,7 +66,8 @@ export function DeckPage() {
   useEditorShortcuts(editor);
 
   // Don't lose unsaved edits to a stray click or a closed tab.
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && currentLocation.pathname !== nextLocation.pathname);
+  const copied = useRef(false);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && !copied.current && currentLocation.pathname !== nextLocation.pathname);
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
     if (confirm('Discard your unsaved deck changes?')) blocker.proceed();
@@ -123,6 +130,15 @@ export function DeckPage() {
     const details = deck.coverCard ? {} : { coverCard: biggest?.name };
     await saveDeckList(deck.id, editor.draft.lists, note, details, { swaps: editor.draft.swaps, stats: { ...keyNumbers(liveMain), curve: curveCounts(liveMain) } });
     editor.discard();
+  };
+
+  // Unsaved edits go into the copy, as its first change; this deck keeps its saved list.
+  const onCopy = async (name: string) => {
+    const copyId = await copyDeck(deck.id, name);
+    if (dirty && editor.draft) await saveDeckList(copyId, editor.draft.lists, '', {}, { swaps: editor.draft.swaps, ...(liveMain && { stats: { ...keyNumbers(liveMain), curve: curveCounts(liveMain) } }) });
+    copied.current = true;
+    navigate(`/decks/${copyId}`);
+    window.scrollTo(0, 0);
   };
 
   return (
@@ -192,9 +208,7 @@ export function DeckPage() {
                   </option>
                 ))}
               </select>
-              <Button variant="outline" onClick={remove}>
-                Delete
-              </Button>
+              <DeckMenu deck={deck} dirty={dirty} onCopy={onCopy} onDelete={remove} />
             </div>
           </div>
         </section>

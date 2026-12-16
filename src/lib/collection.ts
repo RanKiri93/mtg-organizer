@@ -16,7 +16,7 @@ export interface CollectionRow {
   row: OwnedCard;
   card?: Card;
   uses: DeckUse[];
-  /** Copies every deck wants, added up. */
+  /** Copies every deck wants, added up. Versions of one deck share theirs, so only the hungriest counts. */
   needed: number;
   /** Copies missing to have every deck built at the same time. Never counted for basic lands. */
   short: number;
@@ -25,8 +25,9 @@ export interface CollectionRow {
 export type CollectionFilter = 'all' | 'used' | 'unused' | 'short';
 export type CollectionSort = 'name' | 'price';
 
-export function collectionRows(rows: OwnedCard[], decks: Pick<Deck, 'id' | 'name' | 'main' | 'side'>[], cards: Map<string, Card>): CollectionRow[] {
+export function collectionRows(rows: OwnedCard[], decks: Pick<Deck, 'id' | 'name' | 'main' | 'side' | 'copyOf'>[], cards: Map<string, Card>): CollectionRow[] {
   const uses = new Map<string, DeckUse[]>();
+  const family = new Map(decks.map((d) => [d.id, d.copyOf ?? d.id]));
   for (const d of decks) {
     const inDeck = new OwnedMap([...d.main, ...d.side]);
     for (const [key, quantity] of inDeck) if (quantity > 0) uses.set(key, [...(uses.get(key) ?? []), { deckId: d.id, name: d.name, quantity }]);
@@ -35,7 +36,12 @@ export function collectionRows(rows: OwnedCard[], decks: Pick<Deck, 'id' | 'name
   return rows.map((row) => {
     const card = cards.get(row.key);
     const u = uses.get(sameCardKey(row.name)) ?? [];
-    const needed = u.reduce((n, x) => n + x.quantity, 0);
+    const perFamily = new Map<string, number>();
+    for (const x of u) {
+      const f = family.get(x.deckId)!;
+      perFamily.set(f, Math.max(perFamily.get(f) ?? 0, x.quantity));
+    }
+    const needed = [...perFamily.values()].reduce((n, x) => n + x, 0);
     return { row, card, uses: u, needed, short: isBasicLand(row.name, card) ? 0 : Math.max(0, needed - (owned.get(row.name) ?? 0)) };
   });
 }

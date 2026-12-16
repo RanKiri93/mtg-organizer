@@ -68,6 +68,8 @@ export interface Deck {
   status?: 'building';
   /** Set for decks started from scratch. */
   brief?: DeckBrief;
+  /** For a copy: the deck it was first copied from. Versions of one deck share their cards, so they never need separate copies. */
+  copyOf?: string;
   name: string;
   format: Format;
   archetype: string;

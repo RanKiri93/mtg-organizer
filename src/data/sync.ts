@@ -289,6 +289,17 @@ export function pushWish(items: WishItem[]) {
   writeMany(items.map((w) => (s) => [doc(wishCol(s), shardOf(w.key)), { cards: { [w.key]: wishDoc(w) } }]));
 }
 
+/** One write per shard rather than per card, so importing thousands of cards costs at most 16 writes. */
+export function ownedShards(rows: Pick<OwnedCard, 'key' | 'name' | 'quantity'>[], updatedAt: number): Map<string, Required<Shard>> {
+  const shards = new Map<string, Required<Shard>>();
+  for (const { key, name, quantity } of rows) {
+    const shard = shards.get(shardOf(key)) ?? { cards: {} };
+    shard.cards[key] = { name, quantity, updatedAt };
+    shards.set(shardOf(key), shard);
+  }
+  return shards;
+}
+
 export function pushOwned(rows: Pick<OwnedCard, 'key' | 'name' | 'quantity'>[], updatedAt: number) {
-  writeMany(rows.map((r) => (s) => [doc(shardsCol(s), shardOf(r.key)), ownedShard(r.key, r.name, r.quantity, updatedAt)]));
+  writeMany([...ownedShards(rows, updatedAt)].map(([shard, data]) => (s) => [doc(shardsCol(s), shard), data]));
 }

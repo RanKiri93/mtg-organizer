@@ -40,7 +40,7 @@ function Spark({ curve, compare }: { curve: number[]; compare?: number[] }) {
   );
 }
 
-function Curve({ title, counts, max }: { title: string; counts: number[]; max: number }) {
+export function Curve({ title, counts, max }: { title: string; counts: number[]; max: number }) {
   return (
     <figure className="m-0 min-w-0 flex-1">
       <figcaption className="mb-2 text-[13px] text-muted">{title}</figcaption>

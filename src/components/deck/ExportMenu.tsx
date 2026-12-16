@@ -61,6 +61,11 @@ export function ExportMenu({ deck }: { deck: Deck }) {
           <Link role="menuitem" to={`/decks/${deck.id}/sheet`} className={item}>
             Registration sheet
           </Link>
+          {deck.sideboardGuides.length > 0 && (
+            <Link role="menuitem" to={`/decks/${deck.id}/sideboard`} className={item}>
+              Sideboard sheet
+            </Link>
+          )}
         </div>
       )}
     </div>

@@ -1,12 +1,14 @@
-import { memo, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { addToCollection, ensureCards, setOwned, useCollection, useDecks, useResolvedEntries } from '../data/repo';
+import { addToCollection, ensureCards, setOwned, undoImport, useCollection, useDecks, useResolvedEntries } from '../data/repo';
 import { collectionRows, filterRows, sortRows, type CollectionFilter, type CollectionRow, type CollectionSort } from '../lib/collection';
+import { readCsv, type OwnedChange } from '../lib/importCollection';
 import { parseDeck } from '../lib/parseDeck';
 import type { Card } from '../lib/scryfall';
 import { money, totals, unitPrice } from '../lib/wishlist';
 import { useCardPreview, useTapPreview } from '../components/CardPreview';
 import { CardSearch } from '../components/CardSearch';
+import { CollectionImport, type ImportSource } from '../components/CollectionImport';
 import { Button, Panel, fieldClass } from '../components/ui';
 
 const round = 'size-9 shrink-0 cursor-pointer rounded-full border-0 bg-raised text-bone hover:bg-line';
@@ -95,6 +97,9 @@ export function CollectionPage() {
   const [sort, setSort] = useState<CollectionSort>('name');
   const [message, setMessage] = useState<string>();
   const [importing, setImporting] = useState(false);
+  const [source, setSource] = useState<ImportSource>();
+  const [imported, setImported] = useState<OwnedChange[]>();
+  const fileInput = useRef<HTMLInputElement>(null);
 
   const all = useMemo(() => collectionRows(rows ?? [], decks ?? [], cards), [rows, decks, cards]);
   const search = useDeferredValue(text);
@@ -103,7 +108,47 @@ export function CollectionPage() {
   const worth = (list: CollectionRow[]) => totals(list.map((r) => r.row), cards).map(money).join(' + ');
   const summary = (list: CollectionRow[]) => [`${count(list)} card${count(list) === 1 ? '' : 's'}`, `${list.length} unique`, worth(list)].filter(Boolean).join(' · ');
 
+  const review = (next: ImportSource) => {
+    setMessage(undefined);
+    setImported(undefined);
+    setSource(next);
+  };
+
+  const pickFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      review({ name: file.name, text: await file.text() });
+    } catch {
+      setMessage('That file couldn’t be opened.');
+    }
+  };
+
+  const onImported = (changes: OwnedChange[], left: string[]) => {
+    setSource(undefined);
+    setImported(changes);
+    // A pasted export is dealt with now; anything else in the box is the player's own and stays.
+    setBulk((b) => [...(readCsv(b) ? [] : [b.trimEnd()]), ...left].filter(Boolean).join('\n'));
+    const net = changes.reduce((n, c) => n + c.after - c.before, 0);
+    setMessage(
+      `Imported: ${changes.length.toLocaleString()} card${changes.length === 1 ? '' : 's'} changed, ${Math.abs(net).toLocaleString()} ${net < 0 ? 'fewer' : 'more'} in all.${left.length ? ` ${left.length.toLocaleString()} line${left.length === 1 ? ' wasn’t' : 's weren’t'} recognised and ${left.length === 1 ? 'is' : 'are'} in the box above to fix.` : ''}`,
+    );
+  };
+
+  const undo = async () => {
+    if (!imported) return;
+    setImported(undefined);
+    try {
+      await undoImport(imported);
+      setMessage('Import undone.');
+    } catch (e) {
+      setImported(imported);
+      setMessage((e as Error).message);
+    }
+  };
+
   const importBulk = async () => {
+    setImported(undefined);
+    if (readCsv(bulk)) return review({ name: 'Pasted export', text: bulk });
     const { main, side, unparsed } = parseDeck(bulk);
     const entries = [...main, ...side];
     if (!entries.length) {
@@ -141,18 +186,45 @@ export function CollectionPage() {
         <Panel title="Add cards" className="flex-[1_1_300px]">
           <div className="flex flex-col gap-4">
             <CardSearch label="Add one copy" onPick={(name) => addToCollection([{ name, quantity: 1 }])} />
+            <div>
+              <span className="mb-1.5 block text-[13px] text-muted">Or import a file (CSV) from ManaBox, Moxfield, Deckbox or another collection app</span>
+              {/* No file-type filter: Android hides CSV files that other apps saved under a different type. */}
+              <input
+                ref={fileInput}
+                type="file"
+                hidden
+                aria-label="Collection file"
+                onChange={(e) => {
+                  pickFile(e.target.files?.[0]);
+                  // So choosing the same file again still counts as a change.
+                  e.target.value = '';
+                }}
+              />
+              {source && rows ? (
+                <CollectionImport key={source.name + source.text.length} source={source} rows={rows} onDone={onImported} onCancel={() => setSource(undefined)} />
+              ) : (
+                <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={importing || !rows}>
+                  Choose file
+                </Button>
+              )}
+            </div>
             <label className="block">
               <span className="mb-1.5 block text-[13px] text-muted">Or paste a list ("4 Lightning Bolt" per line)</span>
               <textarea className={`${fieldClass} min-h-40 font-mono text-sm`} value={bulk} onChange={(e) => setBulk(e.target.value)} readOnly={importing} spellCheck={false} />
             </label>
             <div className="flex flex-wrap items-center gap-3">
-              <Button onClick={importBulk} disabled={importing || !bulk.trim()}>
+              <Button onClick={importBulk} disabled={importing || !!source || !bulk.trim()}>
                 Add to collection
               </Button>
               {message && (
                 <span role="status" className="text-sm text-soft">
                   {message}
                 </span>
+              )}
+              {imported && imported.length > 0 && (
+                <Button variant="outline" onClick={undo}>
+                  Undo import
+                </Button>
               )}
             </div>
           </div>

@@ -183,6 +183,9 @@ export function SideboardGuides({ deck }: { deck: Deck }) {
                 Playtest sideboarded
               </Link>
             )}
+            <Link to={`/decks/${deck.id}/sideboard`} className="inline-flex min-h-11 items-center rounded-full px-5 text-[15px] font-semibold text-soft no-underline hover:bg-raised">
+              One-page sheet
+            </Link>
           </div>
         </div>
       ) : (

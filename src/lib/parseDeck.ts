@@ -23,7 +23,7 @@ const CARD_LINE = /^(SB:\s*)?(\d+)\s*x?\s+(.+?)(?:\s+\([A-Z0-9]{2,6}\)(?:\s+\S+)
  * Two-part names as Scryfall writes them: "Fire/Ice" (MTGO) and "Fire//Ice"
  * become "Fire // Ice". Two cards really do have slashes in their name.
  */
-function tidyName(raw: string): string {
+export function tidyName(raw: string): string {
   const name = raw.replace(/\s+/g, ' ').trim();
   if (/^SP\/\/dr\b|\bChoco\/Mog\b/i.test(name)) return name;
   return name.replace(/\s*\/\/?\s*/, ' // ');

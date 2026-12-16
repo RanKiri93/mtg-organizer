@@ -1,8 +1,10 @@
 // Thin client for the public Scryfall API (https://scryfall.com/docs/api).
-// Scryfall asks for 50–100 ms between requests; we keep to that.
+// Scryfall allows 10 requests a second, but only 2 a second for batch lookups
+// (https://scryfall.com/docs/api/rate-limits); we keep to both.
 
 const API = 'https://api.scryfall.com';
 const REQUEST_GAP_MS = 100;
+const BATCH_GAP_MS = 500;
 
 export interface Card {
   /** Lower-cased card name: our cache key. */
@@ -63,11 +65,16 @@ interface ScryfallCard extends ScryfallFace {
   purchase_uris?: { cardmarket?: string };
 }
 
-let lastRequest = 0;
-async function throttledFetch(url: string, init?: RequestInit): Promise<Response> {
-  const wait = lastRequest + REQUEST_GAP_MS - Date.now();
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastRequest = Date.now();
+let nextRequest = 0;
+let nextBatch = 0;
+async function throttledFetch(url: string, init?: RequestInit, batch = false): Promise<Response> {
+  // The slot is taken before waiting, so requests made at the same moment still go out one by one.
+  const now = Date.now();
+  const at = Math.max(now, nextRequest, batch ? nextBatch : 0);
+  // A batch waiting for its turn doesn't hold up searches in the meantime.
+  if (batch) nextBatch = at + BATCH_GAP_MS;
+  if (!batch || at <= Math.max(now, nextRequest)) nextRequest = at + REQUEST_GAP_MS;
+  if (at > now) await new Promise((r) => setTimeout(r, at - now));
   return fetch(url, { ...init, headers: { Accept: 'application/json', ...init?.headers } });
 }
 
@@ -124,16 +131,17 @@ export interface CollectionResult {
 }
 
 /** Look up many cards by exact name, 75 per request (the API's batch limit). */
-export async function fetchCardsByName(names: string[]): Promise<CollectionResult> {
+export async function fetchCardsByName(names: string[], onProgress?: (done: number, total: number) => void): Promise<CollectionResult> {
   const found: Card[] = [];
   const notFound: string[] = [];
   for (let i = 0; i < names.length; i += 75) {
     const chunk = names.slice(i, i + 75);
+    onProgress?.(i, names.length);
     const res = await throttledFetch(`${API}/cards/collection`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identifiers: chunk.map((name) => ({ name })) }),
-    });
+    }, true);
     if (!res.ok) throw new Error(`Scryfall lookup failed (${res.status})`);
     const body = (await res.json()) as { data: ScryfallCard[]; not_found: { name: string }[] };
     found.push(...body.data.map(toCard));

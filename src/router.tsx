@@ -7,8 +7,10 @@ import { BuildStart } from './pages/BuildStart';
 import { CollectionPage } from './pages/CollectionPage';
 import { WishlistPage } from './pages/WishlistPage';
 import { RegistrationSheet } from './pages/RegistrationSheet';
+import { SideboardSheet } from './pages/SideboardSheet';
 import { PlaytestPage } from './pages/PlaytestPage';
 import { VersusPage } from './pages/VersusPage';
+import { ComparePage } from './pages/ComparePage';
 
 export const router = createBrowserRouter([
   {
@@ -20,8 +22,10 @@ export const router = createBrowserRouter([
       { path: '/decks/:id', element: <DeckPage /> },
       { path: '/decks/:id/edit', element: <DeckEditor /> },
       { path: '/decks/:id/sheet', element: <RegistrationSheet /> },
+      { path: '/decks/:id/sideboard', element: <SideboardSheet /> },
       { path: '/decks/:id/playtest', element: <PlaytestPage /> },
       { path: '/decks/:id/vs', element: <VersusPage /> },
+      { path: '/decks/:id/compare', element: <ComparePage /> },
       { path: '/collection', element: <CollectionPage /> },
       { path: '/wishlist', element: <WishlistPage /> },
     ],
