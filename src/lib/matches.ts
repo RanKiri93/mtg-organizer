@@ -46,6 +46,17 @@ export const winRate = (r: MatchRecord): number | null => (r.wins + r.losses ? r
 /** "7–3", or "7–3–1" with draws. */
 export const formatRecord = (r: MatchRecord) => `${r.wins}–${r.losses}${r.draws ? `–${r.draws}` : ''}`;
 
+/**
+ * Records for matches started on the play and on the draw (game one), or null
+ * when no match says which. Matches without it are left out of both.
+ */
+export function byStart(matches: Pick<MatchResult, 'won' | 'lost' | 'start'>[]): { play: MatchRecord; draw: MatchRecord; recorded: number } | null {
+  const play = matches.filter((m) => m.start === 'play');
+  const draw = matches.filter((m) => m.start === 'draw');
+  if (!play.length && !draw.length) return null;
+  return { play: record(play), draw: record(draw), recorded: play.length + draw.length };
+}
+
 export const newestFirst = (matches: MatchResult[]) => [...matches].sort((a, b) => b.at - a.at);
 
 export const against = (matches: MatchResult[], opponent: string) => matches.filter((m) => opponentKey(m.opponent) === opponentKey(opponent));

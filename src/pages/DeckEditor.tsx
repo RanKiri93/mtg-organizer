@@ -2,10 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { FORMATS, db, type Format } from '../data/db';
 import { createDeck, ensureCards, saveDeckList, useDeck } from '../data/repo';
-import { cardKey, findCard } from '../lib/scryfall';
-import { formatDeck, parseDeck, type DeckEntry } from '../lib/parseDeck';
+import { cardKey, findCard, sameCard } from '../lib/scryfall';
+import { formatDeck, parseDeck, renameCard, type DeckEntry } from '../lib/parseDeck';
 import { isLand } from '../lib/stats';
 import { CardSearch } from '../components/CardSearch';
+import { NameFixes } from '../components/NameFixes';
 import { Button, Panel, fieldClass } from '../components/ui';
 
 const PLACEHOLDER = `4 Ragavan, Nimble Pilferer
@@ -36,6 +37,8 @@ export function DeckEditor() {
   const [list, setList] = useState('');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string>();
+  /** Names Scryfall didn't know at the last save. */
+  const [unknown, setUnknown] = useState<string[]>([]);
 
   useEffect(() => {
     if (!existing) return;
@@ -49,6 +52,8 @@ export function DeckEditor() {
   const parsed = useMemo(() => parseDeck(list), [list]);
   const mainCount = parsed.main.reduce((n, e) => n + e.quantity, 0);
   const sideCount = parsed.side.reduce((n, e) => n + e.quantity, 0);
+  // Names fixed in the list since the last save drop out of the list of unknown ones.
+  const stillUnknown = useMemo(() => unknown.filter((n) => [...parsed.main, ...parsed.side].some((e) => sameCard(e.name, n))), [unknown, parsed]);
 
   const addCard = (board: 'main' | 'side') => (card: string) => {
     const main = [...parsed.main];
@@ -62,15 +67,13 @@ export function DeckEditor() {
 
   const save = async () => {
     setProblem(undefined);
+    setUnknown([]);
     if (!parsed.main.length) return setProblem('Add at least one card to the main deck.');
     setSaving(true);
     try {
       const notFound = await ensureCards([...parsed.main, ...parsed.side].map((e) => e.name));
-      if (notFound.length) {
-        setProblem(`Scryfall doesn't know these names: ${notFound.join(', ')}. Fix the spelling and save again.`);
-        return;
-      }
-      const fields = { name: name.trim() || 'Untitled deck', format, archetype: archetype.trim(), description: description.trim(), main: parsed.main, side: parsed.side };
+      if (notFound.length) return setUnknown(notFound);
+      const fields = { name: name.trim() || parsed.name || 'Untitled deck', format, archetype: archetype.trim(), description: description.trim(), main: parsed.main, side: parsed.side };
       if (existing) {
         const stillThere = existing.coverCard && parsed.main.some((e) => e.name === existing.coverCard);
         const { main, side, ...details } = fields;
@@ -142,7 +145,12 @@ export function DeckEditor() {
             <textarea
               className={`${fieldClass} min-h-[420px] font-mono text-sm leading-relaxed`}
               value={list}
-              onChange={(e) => setList(e.target.value)}
+              onChange={(e) => {
+                setList(e.target.value);
+                // An Arena export names its deck: use that until a name is typed.
+                const listName = parseDeck(e.target.value).name;
+                if (listName && !name.trim()) setName(listName);
+              }}
               placeholder={PLACEHOLDER}
               spellCheck={false}
             />
@@ -166,6 +174,7 @@ export function DeckEditor() {
           </p>
         )}
       </div>
+      {stillUnknown.length > 0 && <NameFixes names={stillUnknown} onFix={(from, to) => setList((l) => renameCard(l, from, to))} />}
     </div>
   );
 }

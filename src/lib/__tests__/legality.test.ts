@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkDeck, problems } from '../legality';
+import { checkDeck, copyLimit, formatProblem, problems } from '../legality';
 import type { Card } from '../scryfall';
 
 const card = (name: string, over: Partial<Card> = {}): Card => ({
@@ -18,5 +18,36 @@ describe('legality', () => {
     const side = [{ name: 'Bolt', quantity: 1, card: card('Bolt') }];
     const texts = problems(checkDeck(main, side, 'pauper')).map((c) => c.text);
     expect(texts).toEqual(['Main deck has 4 cards', 'Bolt is not legal in Pauper', '5 copies of Bolt across main and sideboard']);
+  });
+
+  it('still checks the format for cards that lift the copy limit', () => {
+    const rats = card('Relentless Rats', { oracleText: 'A deck can have any number of cards named Relentless Rats.', legalities: { modern: 'legal', standard: 'not_legal' } });
+    const main = [{ name: 'Relentless Rats', quantity: 60, card: rats }];
+    expect(problems(checkDeck(main, [], 'modern'))).toEqual([]);
+    expect(problems(checkDeck(main, [], 'standard')).map((c) => c.text)).toEqual(['Relentless Rats is not legal in Standard']);
+  });
+
+  it('allows "up to seven" cards their own limit', () => {
+    const dwarves = card('Seven Dwarves', { oracleText: 'Seven Dwarves gets +1/+1 for each other creature named Seven Dwarves you control.\nA deck can have up to seven cards named Seven Dwarves.' });
+    expect(copyLimit(dwarves, 'legal')).toBe(7);
+    const filler = [{ name: 'Island', quantity: 53, card: card('Island', { typeLine: 'Basic Land — Island' }) }];
+    expect(problems(checkDeck([...filler, { name: 'Seven Dwarves', quantity: 7, card: dwarves }], [], 'modern'))).toEqual([]);
+    expect(problems(checkDeck([...filler, { name: 'Seven Dwarves', quantity: 7, card: dwarves }], [{ name: 'Seven Dwarves', quantity: 1, card: dwarves }], 'modern')).map((c) => c.detail)).toEqual(['max 7']);
+  });
+
+  it('limits restricted cards to one and leaves basics unlimited', () => {
+    expect(copyLimit(card('Ancestral Recall'), 'restricted')).toBe(1);
+    expect(copyLimit(card('Island', { typeLine: 'Basic Land — Island' }), 'legal')).toBe(Infinity);
+    expect(copyLimit(undefined, undefined)).toBe(4);
+  });
+
+  it('names why a card cannot be played', () => {
+    const c = card('Bolt', { legalities: { modern: 'legal', vintage: 'restricted', pioneer: 'not_legal', legacy: 'banned' } });
+    expect(formatProblem(c, 'modern')).toBeUndefined();
+    expect(formatProblem(c, 'vintage')).toBeUndefined();
+    expect(formatProblem(c, 'pioneer')).toBe('not legal');
+    expect(formatProblem(c, 'legacy')).toBe('banned');
+    expect(formatProblem(c, 'other')).toBeUndefined();
+    expect(formatProblem(undefined, 'modern')).toBeUndefined();
   });
 });

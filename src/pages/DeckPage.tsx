@@ -51,6 +51,7 @@ function DeckView({ id }: { id: string | undefined }) {
   const navigate = useNavigate();
   const editor = useDeckEditorState(deck);
   const [chatOpen, setChatOpen] = useState(false);
+  const [showIssues, setShowIssues] = useState(false);
   const closeChat = useCallback(() => setChatOpen(false), []);
   const dirty = !!editor?.dirty;
 
@@ -170,15 +171,33 @@ function DeckView({ id }: { id: string | undefined }) {
                 {deck.archetype && <Chip>{deck.archetype}</Chip>}
                 {deck.status === 'building' && <span className="rounded-full bg-warn-bg/90 px-3 py-1.5 text-[13px] font-semibold text-warn backdrop-blur-md">Building</span>}
                 <Chip>{sideCount ? `${mainCount} + ${sideCount}` : mainCount}</Chip>
-                {ready && (
-                  <span
-                    title={issues.map((i) => i.text).join('\n') || 'Deck size, copy limits and format legality all check out'}
-                    className={`rounded-full px-3 py-1.5 text-[13px] font-semibold backdrop-blur-md ${issues.length ? 'bg-minus-bg/90 text-minus' : 'bg-plus-bg/90 text-plus'}`}
-                  >
-                    {issues.length ? `${issues.length} issue${issues.length === 1 ? '' : 's'}` : 'Legal'}
-                  </span>
-                )}
+                {ready &&
+                  (issues.length ? (
+                    // A button, not a tooltip, so the list can be read on a phone too.
+                    <button
+                      type="button"
+                      aria-expanded={showIssues}
+                      aria-controls="deck-issues"
+                      onClick={() => setShowIssues((o) => !o)}
+                      className="cursor-pointer rounded-full border-0 bg-minus-bg/90 px-3 py-1.5 text-[13px] font-semibold text-minus backdrop-blur-md hover:bg-minus-bg"
+                    >
+                      {`${issues.length} issue${issues.length === 1 ? '' : 's'} ${showIssues ? '▴' : '▾'}`}
+                    </button>
+                  ) : (
+                    <span title="Deck size, copy limits and format legality all check out" className="rounded-full bg-plus-bg/90 px-3 py-1.5 text-[13px] font-semibold text-plus backdrop-blur-md">
+                      Legal
+                    </span>
+                  ))}
               </div>
+              {showIssues && issues.length > 0 && (
+                <ul id="deck-issues" className="m-0 mb-3.5 flex max-w-[640px] list-none flex-wrap gap-1.5 p-0 text-[13px]">
+                  {issues.map((p) => (
+                    <li key={p.text} className={`rounded-2xl px-3 py-1 backdrop-blur-md ${p.severity === 'error' ? 'bg-minus-bg/90 text-minus' : 'bg-warn-bg/90 text-warn'}`}>
+                      {p.detail && p.detail !== 'format' ? `${p.text} (${p.detail})` : p.text}
+                    </li>
+                  ))}
+                </ul>
+              )}
               <h1 className="m-0 font-display text-[clamp(44px,7vw,88px)] font-extrabold leading-[0.95] tracking-tight">{deck.name}</h1>
               {deck.description && <p className="m-0 mt-3 max-w-[520px] text-soft">{deck.description}</p>}
             </div>

@@ -119,17 +119,30 @@ export const useDeck = (id: string | undefined) =>
 /**
  * Make sure every named card is in the local cache, fetching missing or stale
  * ones from Scryfall. Returns the names Scryfall couldn't find.
+ *
+ * Only cards that were never fetched need Scryfall: when it can't be reached
+ * (offline, at a game store, or Scryfall down) cards already cached are kept
+ * as they are and refreshed on a later call. It throws only if a card has no
+ * cached copy at all.
  */
 export async function ensureCards(names: string[], onProgress?: (done: number, total: number) => void): Promise<string[]> {
   const keys = [...new Set(names.map(cardKey))];
   const cached = await db.cards.bulkGet(keys);
   const stale = keys.filter((_, i) => !cached[i] || cached[i]!.v !== CARD_VERSION || Date.now() - cached[i]!.fetchedAt > CARD_TTL_MS);
   if (!stale.length) return [];
+  const uncached = keys.filter((_, i) => !cached[i]);
 
   const wanted = names.filter((n, i, all) => stale.includes(cardKey(n)) && all.findIndex((m) => cardKey(m) === cardKey(n)) === i);
   // The batch endpoint finds split/MDFC cards by their front face only ("Fire", not "Fire // Ice").
   const query = new Map(wanted.map((n) => [n.split(' // ')[0], n]));
-  const { found, notFound: missedFronts } = await fetchCardsByName([...query.keys()], onProgress);
+  let result: Awaited<ReturnType<typeof fetchCardsByName>>;
+  try {
+    result = await fetchCardsByName([...query.keys()], onProgress);
+  } catch (e) {
+    if (uncached.length) throw e;
+    return [];
+  }
+  const { found, notFound: missedFronts } = result;
   const notFound = missedFronts.map((f) => query.get(f) ?? f);
 
   // Scryfall returns canonical names ("Delver of Secrets // Insectile Aberration"),
@@ -155,16 +168,30 @@ export function useResolvedEntries(entries: DeckEntry[] | undefined) {
   const [missing, setMissing] = useState<string[]>([]);
   const [error, setError] = useState<string>();
 
+  // Bumped when the device comes back online after a failed lookup, to try again.
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     if (!names.length) return;
     let cancelled = false;
     ensureCards(names)
-      .then((m) => !cancelled && setMissing(m))
+      .then((m) => {
+        if (cancelled) return;
+        setMissing(m);
+        setError(undefined);
+      })
       .catch((e: Error) => !cancelled && setError(e.message));
     return () => {
       cancelled = true;
     };
-  }, [names]);
+  }, [names, attempt]);
+
+  useEffect(() => {
+    if (!error) return;
+    const retry = () => setAttempt((n) => n + 1);
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [error]);
 
   const cards = useLiveQuery(() => db.cards.bulkGet(names.map(cardKey)), [names]);
   const resolved = useMemo<ResolvedEntry[] | undefined>(() => {

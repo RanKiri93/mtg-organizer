@@ -42,6 +42,8 @@ export interface MatchResult {
   won: number;
   lost: number;
   note: string;
+  /** Whether you were on the play or on the draw in game one; missing when not recorded. */
+  start?: 'play' | 'draw';
 }
 
 /** What the player wants from a deck they're building from scratch. */

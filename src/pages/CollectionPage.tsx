@@ -3,12 +3,13 @@ import { Link } from 'react-router';
 import { addToCollection, ensureCards, setOwned, undoImport, useCollection, useDecks, useResolvedEntries } from '../data/repo';
 import { collectionRows, filterRows, sortRows, type CollectionFilter, type CollectionRow, type CollectionSort } from '../lib/collection';
 import { readCsv, type OwnedChange } from '../lib/importCollection';
-import { parseDeck } from '../lib/parseDeck';
-import type { Card } from '../lib/scryfall';
+import { parseDeck, renameCard } from '../lib/parseDeck';
+import { sameCard, type Card } from '../lib/scryfall';
 import { money, totals, unitPrice } from '../lib/wishlist';
 import { useCardPreview, useTapPreview } from '../components/CardPreview';
 import { CardSearch } from '../components/CardSearch';
 import { CollectionImport, type ImportSource } from '../components/CollectionImport';
+import { NameFixes } from '../components/NameFixes';
 import { Button, Panel, fieldClass } from '../components/ui';
 
 const round = 'size-9 shrink-0 cursor-pointer rounded-full border-0 bg-raised text-bone hover:bg-line';
@@ -99,6 +100,13 @@ export function CollectionPage() {
   const [importing, setImporting] = useState(false);
   const [source, setSource] = useState<ImportSource>();
   const [imported, setImported] = useState<OwnedChange[]>();
+  /** Pasted names Scryfall didn't know, while they're still in the box. */
+  const [unknown, setUnknown] = useState<string[]>([]);
+  const stillUnknown = useMemo(() => {
+    if (!unknown.length) return [];
+    const { main, side } = parseDeck(bulk);
+    return unknown.filter((n) => [...main, ...side].some((e) => sameCard(e.name, n)));
+  }, [unknown, bulk]);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const all = useMemo(() => collectionRows(rows ?? [], decks ?? [], cards), [rows, decks, cards]);
@@ -148,6 +156,7 @@ export function CollectionPage() {
 
   const importBulk = async () => {
     setImported(undefined);
+    setUnknown([]);
     if (readCsv(bulk)) return review({ name: 'Pasted export', text: bulk });
     const { main, side, unparsed } = parseDeck(bulk);
     const entries = [...main, ...side];
@@ -166,6 +175,7 @@ export function CollectionPage() {
       // What couldn't be added stays in the box, ready to be corrected and added again.
       const left = [...entries.filter(isBad).map((e) => `${e.quantity} ${e.name}`), ...unparsed];
       setBulk(left.join('\n'));
+      setUnknown(entries.filter(isBad).map((e) => e.name));
       const added = good.reduce((n, e) => n + e.quantity, 0);
       setMessage(`Added ${added} card${added === 1 ? '' : 's'}.${left.length ? ` ${left.length} line${left.length === 1 ? ' wasn’t' : 's weren’t'} recognised and ${left.length === 1 ? 'is' : 'are'} still in the box to fix.` : ''}`);
     } catch (e) {
@@ -227,6 +237,7 @@ export function CollectionPage() {
                 </Button>
               )}
             </div>
+            {stillUnknown.length > 0 && !importing && <NameFixes names={stillUnknown} onFix={(from, to) => setBulk((b) => renameCard(b, from, to))} />}
           </div>
         </Panel>
 

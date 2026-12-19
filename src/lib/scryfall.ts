@@ -190,3 +190,51 @@ export async function searchPage(query: string, order: SearchOrder = 'edhrec', d
   const body = (await res.json()) as { data: ScryfallCard[]; total_cards: number; has_more: boolean; next_page?: string };
   return { cards: body.data.map(toCard), total: body.total_cards, next: body.has_more ? body.next_page : undefined };
 }
+
+/** Edits (insert, delete, change, swap two neighbours) to turn one name into the other, ignoring case. */
+export function nameDistance(a: string, b: string): number {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  const d = Array.from({ length: x.length + 1 }, (_, i) => Array.from({ length: y.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= x.length; i++) {
+    for (let j = 1; j <= y.length; j++) {
+      const cost = x[i - 1] === y[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && x[i - 1] === y[j - 2] && x[i - 2] === y[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[x.length][y.length];
+}
+
+/**
+ * Up to three real card names a misspelled one may mean, closest first
+ * ("Lightning Blot" → Lightning Blow, Lightning Bolt). Two-part cards are
+ * written in full only if the misspelled name was ("Fire // Icee" → "Fire // Ice").
+ */
+export async function closestNames(name: string): Promise<string[]> {
+  const wanted = name.replace(/\s+/g, ' ').trim();
+  const twoPart = wanted.includes('//');
+  const words = wanted.split(' ');
+  const candidates: string[] = [];
+
+  // Scryfall's fuzzy match finds one card, or none when the name is close to several.
+  const fuzzy = await throttledFetch(`${API}/cards/named?${new URLSearchParams({ fuzzy: wanted })}`);
+  if (fuzzy.ok) candidates.push(((await fuzzy.json()) as { name: string }).name);
+  else if (fuzzy.status !== 404) throw new Error(`Scryfall lookup failed (${fuzzy.status})`);
+  // Names that start the same way: the name as typed, then cut short of where a slip is likely
+  // (the last word down to its first letter, or a one-word name to its first half).
+  candidates.push(...(await autocomplete(wanted)));
+  const start = words.length > 1 ? [...words.slice(0, -1), words[words.length - 1][0]].join(' ') : wanted.slice(0, Math.max(3, Math.ceil(wanted.length / 2)));
+  if (start !== wanted) candidates.push(...(await autocomplete(start)));
+
+  const limit = Math.max(2, Math.ceil(wanted.length / 3));
+  const scored = new Map<string, number>();
+  for (const full of candidates) {
+    const written = twoPart ? full : full.split(' // ')[0];
+    if (written.toLowerCase() === wanted.toLowerCase()) continue;
+    const distance = nameDistance(twoPart ? full : written, wanted);
+    if (distance <= limit && !scored.has(written)) scored.set(written, distance);
+  }
+  // Sorting is stable, so on a tie Scryfall's own fuzzy pick stays first.
+  return [...scored].sort((a, b) => a[1] - b[1]).slice(0, 3).map(([n]) => n);
+}

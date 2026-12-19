@@ -9,7 +9,7 @@ import { landAdvice, landCount } from '../landCount';
 import { manaBase } from '../manaBase';
 import { COLORS, colorPips, isLand, keyNumbers, manaCurve, primaryType, type ResolvedEntry } from '../stats';
 import type { Card } from '../scryfall';
-import { byOpponent, formatRecord, record } from '../matches';
+import { byOpponent, byStart, formatRecord, record } from '../matches';
 import { SLOT_NAMES, deckCost, fillSlots } from '../buildPlan';
 
 export type DeckMeta = Pick<Deck, 'name' | 'format' | 'archetype' | 'description' | 'gamePlan' | 'mulligan' | 'sideboardGuides' | 'matches' | 'status' | 'brief'>;
@@ -60,6 +60,8 @@ export function notesText(meta: DeckMeta): string {
   }
   if (meta.matches?.length)
     out.push(`Match record (wins–losses, then draws if any): ${formatRecord(record(meta.matches))} overall; ${byOpponent(meta.matches).map((r) => `${formatRecord(r)} vs ${r.opponent}`).join(', ')}.`);
+  const starts = meta.matches && byStart(meta.matches);
+  if (starts) out.push(`By who started game one (${starts.recorded} matches say): ${formatRecord(starts.play)} on the play, ${formatRecord(starts.draw)} on the draw.`);
   return out.join('\n');
 }
 

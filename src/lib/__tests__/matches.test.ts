@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MatchResult } from '../../data/db';
-import { against, byOpponent, formatRecord, outcome, record, suggestOpponents, winRate } from '../matches';
+import { against, byOpponent, byStart, formatRecord, outcome, record, suggestOpponents, winRate } from '../matches';
 
 let n = 0;
 const m = (opponent: string, won: number, lost: number, at = ++n): MatchResult => ({ id: `${opponent}${at}`, at, opponent, won, lost, note: '' });
@@ -25,6 +25,24 @@ describe('match records', () => {
       { opponent: 'Burn', wins: 1, losses: 0, draws: 0 },
     ]);
     expect(against(all, 'LIVING END')).toHaveLength(3);
+  });
+
+  it('splits the record by who started game one, leaving out matches that do not say', () => {
+    expect(byStart([m('a', 2, 0), m('b', 0, 2)])).toBeNull();
+    const all = [
+      { ...m('a', 2, 0), start: 'play' as const },
+      { ...m('a', 2, 1), start: 'play' as const },
+      { ...m('b', 1, 2), start: 'play' as const },
+      { ...m('b', 0, 2), start: 'draw' as const },
+      { ...m('c', 1, 1), start: 'draw' as const },
+      m('c', 2, 0),
+    ];
+    expect(byStart(all)).toEqual({
+      play: { wins: 2, losses: 1, draws: 0 },
+      draw: { wins: 0, losses: 1, draws: 1 },
+      recorded: 5,
+    });
+    expect(byStart([{ ...m('a', 2, 0), start: 'draw' as const }])?.play).toEqual({ wins: 0, losses: 0, draws: 0 });
   });
 
   it('offers guide matchups and past opponents once each, narrowed by typing', () => {

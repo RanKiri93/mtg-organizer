@@ -4,6 +4,7 @@ import type { ResolvedEntry } from '../../lib/stats';
 import { CARD_TYPES, TYPE_PLURAL, primaryType } from '../../lib/stats';
 import type { Board } from '../../lib/deckDiff';
 import { cardKey } from '../../lib/scryfall';
+import { formatProblem } from '../../lib/legality';
 import { ManaCost } from '../ManaCost';
 import { useCardPreview } from '../CardPreview';
 import { Panel } from '../ui';
@@ -49,12 +50,13 @@ function Icon({ d }: { d: string }) {
 const SWAP_ICON = 'M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7';
 const MOVE_ICON = 'M5 12h14M13 6l6 6-6 6';
 
-function Row({ entry, board, saved, owned }: { entry: ResolvedEntry; board: Board; saved: number; owned?: number }) {
+function Row({ entry, board, saved, owned, format }: { entry: ResolvedEntry; board: Board; saved: number; owned?: number; format: string }) {
   const preview = useCardPreview(entry.card?.image);
   const a = useCardActions(entry.name, board);
   const delta = entry.quantity - saved;
   const removed = entry.quantity === 0;
   const short = owned !== undefined && owned < entry.quantity;
+  const illegal = removed ? undefined : formatProblem(entry.card, format);
 
   // Keyboard control of a focused row: +/− adjust, S swaps, M moves, arrows walk the list.
   const onKeyDown = (e: KeyboardEvent<HTMLLIElement>) => {
@@ -111,6 +113,11 @@ function Row({ entry, board, saved, owned }: { entry: ResolvedEntry; board: Boar
           </motion.span>
         )}
       </AnimatePresence>
+      {illegal && (
+        <span className="shrink-0 rounded-full bg-minus-bg px-2 py-0.5 text-xs font-semibold text-minus" title={`${entry.name} is ${illegal} in ${format[0].toUpperCase() + format.slice(1)}`}>
+          {illegal === 'banned' ? 'Banned' : 'Not legal'}
+        </span>
+      )}
       {short && delta === 0 && <span className="text-xs text-minus" title={`You own ${owned}`}>{`need ${entry.quantity - owned!}`}</span>}
       {/* Overlaid on the mana cost while hovered, so the hidden icons never squeeze the card name. */}
       <span className={`absolute right-1 top-1/2 flex -translate-y-1/2 items-center rounded-full bg-raised shadow-[-12px_0_12px_var(--color-raised)] ${reveal}`}>
@@ -135,14 +142,14 @@ function Row({ entry, board, saved, owned }: { entry: ResolvedEntry; board: Boar
   );
 }
 
-function Group({ title, entries, board, saved, owned }: { title: string; entries: ResolvedEntry[]; board: Board; saved: Map<string, number>; owned?: Map<string, number> }) {
+function Group({ title, entries, board, saved, owned, format }: { title: string; entries: ResolvedEntry[]; board: Board; saved: Map<string, number>; owned?: Map<string, number>; format: string }) {
   return (
     <div className="break-inside-avoid pb-4">
       <h3 className="m-0 mb-1 text-[13px] font-semibold text-muted">{`${title} · ${entries.reduce((n, e) => n + e.quantity, 0)}`}</h3>
       <ul className="m-0 list-none p-0">
         <AnimatePresence initial={false}>
           {entries.map((e) => (
-            <Row key={e.name} entry={e} board={board} saved={saved.get(e.name) ?? 0} owned={owned && (owned.get(cardKey(e.name)) ?? 0)} />
+            <Row key={e.name} entry={e} board={board} saved={saved.get(e.name) ?? 0} owned={owned && (owned.get(cardKey(e.name)) ?? 0)} format={format} />
           ))}
         </AnimatePresence>
       </ul>
@@ -251,9 +258,9 @@ export function Decklist({ main, side, owned, format, colors }: { main: Resolved
       {view === 'list' ? (
         <div className="columns-[300px] gap-6">
           {groups.map((g) => (
-            <Group key={g.t} title={TYPE_PLURAL[g.t]} entries={g.entries} board="main" saved={savedMain} owned={ownedMap} />
+            <Group key={g.t} title={TYPE_PLURAL[g.t]} entries={g.entries} board="main" saved={savedMain} owned={ownedMap} format={format} />
           ))}
-          {sideShown.length > 0 && <Group title="Sideboard" entries={sideShown} board="side" saved={savedSide} owned={ownedMap} />}
+          {sideShown.length > 0 && <Group title="Sideboard" entries={sideShown} board="side" saved={savedSide} owned={ownedMap} format={format} />}
         </div>
       ) : (
         <StacksView main={mainShown} side={sideShown} savedMain={savedMain} savedSide={savedSide} />

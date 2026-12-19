@@ -3,7 +3,7 @@
 import { useId, useState, type FormEvent } from 'react';
 import type { Deck, MatchResult } from '../../data/db';
 import { deleteMatch, saveMatch } from '../../data/repo';
-import { SCORES, byOpponent, formatRecord, newestFirst, outcome, record, suggestOpponents, winRate, type MatchRecord } from '../../lib/matches';
+import { SCORES, byOpponent, byStart, formatRecord, newestFirst, outcome, record, suggestOpponents, winRate, type MatchRecord } from '../../lib/matches';
 import { Button, Panel, fieldClass, pct } from '../ui';
 
 const SHOWN = 5;
@@ -20,6 +20,7 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
   const [opponent, setOpponent] = useState(match?.opponent ?? '');
   const [score, setScore] = useState<readonly [number, number] | null>(match ? [match.won, match.lost] : null);
   const [note, setNote] = useState(match?.note ?? '');
+  const [start, setStart] = useState<MatchResult['start']>(match?.start);
   const group = useId();
   const suggestions = suggestOpponents(
     deck.sideboardGuides.map((g) => g.opponent),
@@ -37,6 +38,7 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
       won: score[0],
       lost: score[1],
       note: note.trim(),
+      ...(start && { start }),
     });
     onDone();
   };
@@ -81,6 +83,24 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
           })}
         </div>
       </fieldset>
+      <div role="group" aria-labelledby={`${group}-start`}>
+        <span id={`${group}-start`} className="mb-1.5 block text-[13px] text-muted">
+          Game one (optional)
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          {(['play', 'draw'] as const).map((s) => (
+            <button
+              key={s}
+              type="button"
+              aria-pressed={start === s}
+              onClick={() => setStart((cur) => (cur === s ? undefined : s))}
+              className={`min-h-11 cursor-pointer rounded-full border px-4 text-[15px] ${start === s ? 'border-bone bg-bone font-semibold text-ink' : 'border-line bg-transparent text-soft hover:bg-raised'}`}
+            >
+              {`On the ${s}`}
+            </button>
+          ))}
+        </div>
+      </div>
       <label className="block">
         <span className="mb-1.5 block text-[13px] text-muted">Note (optional)</span>
         <input className={fieldClass} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What decided it?" autoComplete="off" />
@@ -107,6 +127,7 @@ export function MatchLog({ deck }: { deck: Deck }) {
   const [all, setAll] = useState(false);
   const matches = newestFirst(deck.matches ?? []);
   const total = record(matches);
+  const starts = byStart(matches);
 
   // How the current list is doing, once there are matches from before its last change to tell apart.
   const changedAt = (deck.history ?? []).findLast((r) => r.changes.length > 0)?.at;
@@ -135,6 +156,18 @@ export function MatchLog({ deck }: { deck: Deck }) {
                 <span className="font-display text-[34px] font-extrabold leading-tight tracking-tight sm:text-[44px]">{formatRecord(total)}</span>
                 {winRate(total) !== null && <span className="text-soft">{`${rateText(total)} of matches won${total.draws ? ', not counting draws' : ''}`}</span>}
               </div>
+              {starts && (
+                <p className="m-0 mt-1 text-[13px] text-soft">
+                  {(['play', 'draw'] as const).map((s, i) => (
+                    <span key={s} className="whitespace-nowrap">
+                      {i > 0 && ' · '}
+                      {`On the ${s} ${formatRecord(starts[s])}`}
+                      {winRate(starts[s]) !== null && <span className="text-muted">{` (${rateText(starts[s])})`}</span>}
+                    </span>
+                  ))}
+                  {starts.recorded < matches.length && <span className="text-muted">{` · from the ${starts.recorded} of ${matches.length} matches that say who started`}</span>}
+                </p>
+              )}
               {split && <p className="m-0 mt-1 text-[13px] text-muted">{`${formatRecord(record(since))} since you last changed the list, ${dateFormat.format(changedAt)}`}</p>}
               <table className="mt-4 w-full border-collapse text-sm">
                 <thead>
@@ -171,7 +204,10 @@ export function MatchLog({ deck }: { deck: Deck }) {
                       <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                         <div className="flex flex-wrap items-baseline gap-x-2 text-[15px]">
                           {m.opponent}
-                          <span className="whitespace-nowrap text-[13px] text-muted">{dateFormat.format(m.at)}</span>
+                          <span className="whitespace-nowrap text-[13px] text-muted">
+                            {dateFormat.format(m.at)}
+                            {m.start && ` · on the ${m.start}`}
+                          </span>
                         </div>
                         {m.note && <div className="text-[13px] text-soft">{m.note}</div>}
                       </div>
