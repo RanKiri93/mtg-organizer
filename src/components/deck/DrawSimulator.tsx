@@ -3,9 +3,10 @@ import { AnimatePresence, motion } from 'motion/react';
 import type { SideboardGuide } from '../../data/db';
 import { afterSideboarding, playableGuides } from '../../lib/guides';
 import type { ResolvedEntry } from '../../lib/stats';
-import { atLeast, cardsSeenByTurn, countWhere, deckSize, isLand, shuffledLibrary } from '../../lib/stats';
-import { Button, Panel, fieldClass, pct } from '../ui';
+import { isLand, shuffledLibrary } from '../../lib/stats';
+import { Button, Panel } from '../ui';
 import { useCardPreview } from '../CardPreview';
+import { DrawOdds } from './DrawOdds';
 import { GamePicker } from './GamePicker';
 
 interface DrawState {
@@ -37,7 +38,7 @@ function HandCard({ entry, index }: { entry: ResolvedEntry; index: number }) {
   );
 }
 
-export function DrawSimulator({ main, side, guides }: { main: ResolvedEntry[]; side: ResolvedEntry[]; guides: SideboardGuide[] }) {
+export function DrawSimulator({ deckId, main, side, guides }: { deckId: string; main: ResolvedEntry[]; side: ResolvedEntry[]; guides: SideboardGuide[] }) {
   const [guideId, setGuideId] = useState<string>();
   const guide = playableGuides(guides).find((g) => g.id === guideId);
   const entries = useMemo(() => (guide ? afterSideboarding(main, side, guide) : main), [main, side, guide]);
@@ -87,58 +88,7 @@ export function DrawSimulator({ main, side, guides }: { main: ResolvedEntry[]; s
         </Button>
         <GamePicker guides={guides} value={guide?.id} onChange={setGuideId} />
       </div>
-      <Odds entries={entries} onPlay={onPlay} />
+      <DrawOdds deckId={deckId} entries={entries} onPlay={onPlay} />
     </Panel>
-  );
-}
-
-function Odds({ entries, onPlay }: { entries: ResolvedEntry[]; onPlay: boolean }) {
-  const spells = useMemo(() => entries.filter((e) => e.card && !isLand(e.card)).sort((a, b) => b.quantity - a.quantity), [entries]);
-  const [pick, setPick] = useState('');
-  const [turn, setTurn] = useState(3);
-  const target = spells.find((e) => e.name === pick) ?? spells.find((e) => e.card!.cmc >= 3) ?? spells[0];
-
-  const N = deckSize(entries);
-  const lands = countWhere(entries, (e) => isLand(e.card));
-  const seen = cardsSeenByTurn(turn, onPlay);
-  if (!target || N < 8) return null;
-
-  const figures = [
-    { value: atLeast(N, target.quantity, 7), label: `${target.name} in your 7` },
-    { value: atLeast(N, target.quantity, seen), label: `${target.name} by turn ${turn}` },
-    { value: atLeast(N, lands, seen, Math.min(turn, 7)), label: `${turn} land${turn === 1 ? '' : 's'} by turn ${turn}` },
-  ];
-
-  return (
-    <div className="mt-5 border-t border-line pt-4">
-      <div className="flex flex-wrap items-end gap-3">
-        <label className="min-w-[200px] flex-[2_1_220px]">
-          <span className="mb-1.5 block text-[13px] text-muted">Odds for</span>
-          <select className={fieldClass} value={target.name} onChange={(e) => setPick(e.target.value)}>
-            {spells.map((e) => (
-              <option key={e.name} value={e.name}>{`${e.quantity}× ${e.name}`}</option>
-            ))}
-          </select>
-        </label>
-        <label className="flex-[1_1_120px]">
-          <span className="mb-1.5 block text-[13px] text-muted">By turn</span>
-          <select className={fieldClass} value={turn} onChange={(e) => setTurn(Number(e.target.value))}>
-            {[1, 2, 3, 4, 5, 6, 7].map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3">
-        {figures.map((f) => (
-          <div key={f.label} className="border-t border-line pt-2.5">
-            <div className="text-[22px] font-semibold">{pct(f.value)}</div>
-            <div className="text-[13px] text-muted">{f.label}</div>
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }

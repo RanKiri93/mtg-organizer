@@ -1,9 +1,9 @@
-import { useState, type KeyboardEvent } from 'react';
+import { useMemo, useState, type KeyboardEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { ResolvedEntry } from '../../lib/stats';
 import { CARD_TYPES, TYPE_PLURAL, primaryType } from '../../lib/stats';
 import type { Board } from '../../lib/deckDiff';
-import { cardKey } from '../../lib/scryfall';
+import { deckShortfall } from '../../lib/owned';
 import { formatProblem } from '../../lib/legality';
 import { ManaCost } from '../ManaCost';
 import { useCardPreview } from '../CardPreview';
@@ -11,6 +11,7 @@ import { Panel } from '../ui';
 import { useEditor } from './editor';
 import { QuickAdd } from './QuickAdd';
 import { StacksView } from './StacksView';
+import { StillNeeded } from './StillNeeded';
 
 const stepClass =
   'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-raised text-base leading-none text-bone hover:bg-line disabled:cursor-not-allowed disabled:opacity-30';
@@ -50,12 +51,11 @@ function Icon({ d }: { d: string }) {
 const SWAP_ICON = 'M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7';
 const MOVE_ICON = 'M5 12h14M13 6l6 6-6 6';
 
-function Row({ entry, board, saved, owned, format }: { entry: ResolvedEntry; board: Board; saved: number; owned?: number; format: string }) {
+function Row({ entry, board, saved, short, format }: { entry: ResolvedEntry; board: Board; saved: number; short: number; format: string }) {
   const preview = useCardPreview(entry.card?.image);
   const a = useCardActions(entry.name, board);
   const delta = entry.quantity - saved;
   const removed = entry.quantity === 0;
-  const short = owned !== undefined && owned < entry.quantity;
   const illegal = removed ? undefined : formatProblem(entry.card, format);
 
   // Keyboard control of a focused row: +/− adjust, S swaps, M moves, arrows walk the list.
@@ -118,7 +118,7 @@ function Row({ entry, board, saved, owned, format }: { entry: ResolvedEntry; boa
           {illegal === 'banned' ? 'Banned' : 'Not legal'}
         </span>
       )}
-      {short && delta === 0 && <span className="text-xs text-minus" title={`You own ${owned}`}>{`need ${entry.quantity - owned!}`}</span>}
+      {short > 0 && delta === 0 && <span className="text-xs text-minus" title={`Your collection covers ${entry.quantity - short} of ${entry.quantity}`}>{`need ${short}`}</span>}
       {/* Overlaid on the mana cost while hovered, so the hidden icons never squeeze the card name. */}
       <span className={`absolute right-1 top-1/2 flex -translate-y-1/2 items-center rounded-full bg-raised shadow-[-12px_0_12px_var(--color-raised)] ${reveal}`}>
         <button type="button" tabIndex={-1} className={`${stepClass} bg-transparent`} aria-label={`Swap out one ${entry.name}`} title="Swap (S)" disabled={removed} onClick={a.swap}>
@@ -142,14 +142,14 @@ function Row({ entry, board, saved, owned, format }: { entry: ResolvedEntry; boa
   );
 }
 
-function Group({ title, entries, board, saved, owned, format }: { title: string; entries: ResolvedEntry[]; board: Board; saved: Map<string, number>; owned?: Map<string, number>; format: string }) {
+function Group({ title, entries, board, saved, short, format }: { title: string; entries: ResolvedEntry[]; board: Board; saved: Map<string, number>; short?: Map<string, number>; format: string }) {
   return (
     <div className="break-inside-avoid pb-4">
       <h3 className="m-0 mb-1 text-[13px] font-semibold text-muted">{`${title} · ${entries.reduce((n, e) => n + e.quantity, 0)}`}</h3>
       <ul className="m-0 list-none p-0">
         <AnimatePresence initial={false}>
           {entries.map((e) => (
-            <Row key={e.name} entry={e} board={board} saved={saved.get(e.name) ?? 0} owned={owned && (owned.get(cardKey(e.name)) ?? 0)} format={format} />
+            <Row key={e.name} entry={e} board={board} saved={saved.get(e.name) ?? 0} short={short?.get(e.name) ?? 0} format={format} />
           ))}
         </AnimatePresence>
       </ul>
@@ -195,7 +195,7 @@ const sortByCurve = (a: ResolvedEntry, b: ResolvedEntry) => (a.card?.cmc ?? 0) -
 const toMap = (entries: { name: string; quantity: number }[]) => new Map(entries.map((e) => [e.name, e.quantity]));
 const priceOf = (es: ResolvedEntry[]) => es.reduce((n, e) => n + (e.card?.priceUsd ?? 0) * e.quantity, 0);
 
-export function Decklist({ main, side, owned, format, colors }: { main: ResolvedEntry[]; side: ResolvedEntry[]; owned?: Map<string, number>; format: string; colors: string[] }) {
+export function Decklist({ deckId, main, side, owned, format, colors }: { deckId: string; main: ResolvedEntry[]; side: ResolvedEntry[]; owned?: Map<string, number>; format: string; colors: string[] }) {
   const editor = useEditor();
   const [view, setView] = useState<'list' | 'stacks'>(() => {
     try {
@@ -226,13 +226,18 @@ export function Decklist({ main, side, owned, format, colors }: { main: Resolved
   const ownedMap = owned?.size ? owned : undefined;
   const all = [...main, ...side];
   const needed = all.reduce((n, e) => n + e.quantity, 0);
-  const have = ownedMap ? all.reduce((n, e) => n + Math.min(e.quantity, ownedMap.get(cardKey(e.name)) ?? 0), 0) : 0;
+  const short = ownedMap && deckShortfall(main, side, ownedMap);
   const value = priceOf(all);
+  // The saved list, not the draft: cards added in a draft are offered to the wish list by the save bar.
+  const savedEntries = useMemo(() => {
+    const cards = new Map([...main, ...side].map((e) => [e.name, e.card]));
+    return [...editor.saved.main, ...editor.saved.side].map((e) => ({ ...e, card: cards.get(e.name) }));
+  }, [main, side, editor.saved]);
 
   const header = (
     <div className="flex flex-wrap items-center gap-3">
       <span className="text-[13px] text-muted">
-        {[value > 0 && `≈ $${value.toFixed(0)}`, ownedMap && `Owned ${have} / ${needed}`].filter(Boolean).join(' · ')}
+        {[value > 0 && `≈ $${value.toFixed(0)}`, short && `Owned ${short.have} / ${needed}`].filter(Boolean).join(' · ')}
       </span>
       <div role="radiogroup" aria-label="Decklist view" className="flex rounded-full bg-ink p-1">
         {(['list', 'stacks'] as const).map((v) => (
@@ -254,13 +259,14 @@ export function Decklist({ main, side, owned, format, colors }: { main: Resolved
 
   return (
     <Panel title="Decklist" action={header}>
+      {ownedMap && <StillNeeded key={deckId} deckId={deckId} entries={savedEntries} owned={ownedMap} />}
       <QuickAdd format={format} colors={colors} owned={ownedMap} />
       {view === 'list' ? (
         <div className="columns-[300px] gap-6">
           {groups.map((g) => (
-            <Group key={g.t} title={TYPE_PLURAL[g.t]} entries={g.entries} board="main" saved={savedMain} owned={ownedMap} format={format} />
+            <Group key={g.t} title={TYPE_PLURAL[g.t]} entries={g.entries} board="main" saved={savedMain} short={short?.main} format={format} />
           ))}
-          {sideShown.length > 0 && <Group title="Sideboard" entries={sideShown} board="side" saved={savedSide} owned={ownedMap} format={format} />}
+          {sideShown.length > 0 && <Group title="Sideboard" entries={sideShown} board="side" saved={savedSide} short={short?.side} format={format} />}
         </div>
       ) : (
         <StacksView main={mainShown} side={sideShown} savedMain={savedMain} savedSide={savedSide} />

@@ -1,5 +1,5 @@
 // Match results logged for a deck, and the records worked out from them.
-import type { MatchResult } from '../data/db';
+import type { DeckRevision, MatchResult } from '../data/db';
 
 /** Final scores you can log, yours first: best of three, then best of one. */
 export const SCORES: readonly (readonly [number, number])[] = [
@@ -71,10 +71,51 @@ export function byOpponent(matches: MatchResult[]): MatchupRecord[] {
   return [...groups.values()].sort((a, b) => b.length - a.length || a[0].opponent.localeCompare(b[0].opponent)).map((ms) => ({ opponent: ms[0].opponent, ...record(ms) }));
 }
 
-/** Opponents to offer while logging: sideboard-guide matchups first, then others already played, matching what's typed. */
-export function suggestOpponents(guides: string[], matches: MatchResult[], typed: string): string[] {
+/**
+ * Opponents to offer while logging, matching what's typed: sideboard-guide
+ * matchups first, then others already played, then those met with other decks
+ * (`elsewhere`), so one opponent goes by the same name everywhere.
+ */
+export function suggestOpponents(guides: string[], matches: MatchResult[], typed: string, elsewhere: MatchResult[] = []): string[] {
   const names = new Map<string, string>();
-  for (const n of [...guides, ...byOpponent(matches).map((m) => m.opponent)]) if (n.trim() && !names.has(opponentKey(n))) names.set(opponentKey(n), n);
+  for (const n of [...guides, ...[...byOpponent(matches), ...byOpponent(elsewhere)].map((m) => m.opponent)]) if (n.trim() && !names.has(opponentKey(n))) names.set(opponentKey(n), n);
   const q = opponentKey(typed);
   return [...names].filter(([key]) => key !== q && key.includes(q)).map(([, n]) => n);
+}
+
+/**
+ * The matches played with each version of a deck, by the id of the history
+ * entry that made it. A version lasts until the next change to the list.
+ * Matches from before the history starts belong to no version.
+ */
+export function byVersion(history: DeckRevision[], matches: MatchResult[]): Map<string, MatchResult[]> {
+  const versions = history.filter((r, i) => i === 0 || r.changes.length > 0);
+  const out = new Map<string, MatchResult[]>();
+  for (const m of matches) {
+    const version = versions.findLast((r) => r.at <= m.at);
+    if (version) out.set(version.id, [...(out.get(version.id) ?? []), m]);
+  }
+  return out;
+}
+
+const two = (n: number) => String(n).padStart(2, '0');
+
+/** The local calendar day of a moment, as a date field writes it: "2026-03-07". */
+export function dayOf(at: number): string {
+  const d = new Date(at);
+  return `${String(d.getFullYear()).padStart(4, '0')}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
+/**
+ * When a match played on `day` took place. `at` (now, or when it was logged) is
+ * kept if that is the same day. Another day only has a date, so the match goes
+ * at its end: after any change made to the deck that day, and after the day's
+ * other matches. Never later than `now`, for a match moved to today.
+ */
+export function playedAt(day: string, at: number, others: Pick<MatchResult, 'at'>[], now = Date.now()): number {
+  if (day === dayOf(now) && day !== dayOf(at)) return now;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day === dayOf(at)) return at;
+  const [y, m, d] = day.split('-').map(Number);
+  const end = new Date(y, m - 1, d, 23, 59).getTime();
+  return Math.max(end, ...others.filter((o) => dayOf(o.at) === day && dayOf(o.at + 1) === day).map((o) => o.at + 1));
 }

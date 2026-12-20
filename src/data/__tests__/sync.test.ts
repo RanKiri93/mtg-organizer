@@ -150,7 +150,8 @@ describe.skipIf(!host)('cloud sync', () => {
     await until(async () => (await db.wishlist.get('thoughtseize'))?.quantity === 1);
 
     // Bought here: leaves the list on both sides and lands in the collection.
-    await repo.gotWish('ragavan, nimble pilferer');
+    const { takeFromWishlist } = await import('../arrivals');
+    await takeFromWishlist([{ key: 'ragavan, nimble pilferer', quantity: 2 }], true);
     await until(async () => (await remoteWish())['ragavan, nimble pilferer']?.quantity === 0);
     expect((await db.collection.get('ragavan, nimble pilferer'))?.quantity).toBe(2);
   });

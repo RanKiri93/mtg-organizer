@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type
 import { Link, useParams, useSearchParams } from 'react-router';
 import { LayoutGroup, motion } from 'motion/react';
 import { useDeck, useResolvedEntries } from '../data/repo';
+import { useDeckTokens } from '../data/tokens';
 import { GamePicker } from '../components/deck/GamePicker';
 import { afterSideboarding, fixGuide, playableGuides } from '../lib/guides';
 import { isLand, primaryType, type ResolvedEntry } from '../lib/stats';
@@ -12,6 +13,7 @@ import {
   arrangeTop,
   canMutate,
   createToken,
+  createTokenCards,
   draw,
   hasBack,
   inZone,
@@ -34,6 +36,7 @@ import {
   type Zone,
 } from '../lib/playtest';
 import { Button, fieldClass } from '../components/ui';
+import { tokenLabel, type DeckToken } from '../lib/tokens';
 import { useCardPreview } from '../components/CardPreview';
 
 const isPermanent = (e: ResolvedEntry) => !['Instant', 'Sorcery'].includes(primaryType(e.card));
@@ -312,12 +315,40 @@ function TopDialog({ cards, onDone, onClose }: { cards: PlayCard[]; onDone: (pla
   );
 }
 
-function TokenDialog({ onMake, onClose }: { onMake: (name: string, pt: string, count: number) => void; onClose: () => void }) {
+/** The tokens your deck makes, as pictures to tap, and a form for anything else. */
+function TokenDialog({ tokens, onPick, onMake, onClose }: { tokens: DeckToken[]; onPick: (token: DeckToken, count: number) => void; onMake: (name: string, pt: string, count: number) => void; onClose: () => void }) {
   const [name, setName] = useState('');
   const [pt, setPt] = useState('');
   const [count, setCount] = useState(1);
   return (
     <Modal title="Create tokens" onClose={onClose}>
+      <label className="flex items-center gap-3 text-[14px] text-soft">
+        How many
+        <input className={`${fieldClass} max-w-24`} type="number" min={1} max={20} value={count} onChange={(e) => setCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))} />
+      </label>
+      {tokens.length > 0 && (
+        <section aria-label="Tokens your deck makes">
+          <h3 className="m-0 mb-2 text-[14px] font-semibold">Your deck makes</h3>
+          <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-3 p-0">
+            {tokens.map((t) => (
+              <li key={t.card.id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPick(t, count);
+                    onClose();
+                  }}
+                  className="flex w-full cursor-pointer flex-col gap-1.5 rounded-xl border-0 bg-ink p-2 text-left text-bone hover:bg-raised"
+                >
+                  {t.card.image && <img src={t.card.image} alt="" className="aspect-[63/88] w-full rounded-[7%] bg-raised object-cover" />}
+                  <span className="text-[13px] font-semibold leading-tight">{tokenLabel(t.card)}</span>
+                  <span className="text-[12px] leading-tight text-muted">{t.makers.join(', ')}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <form
         className="flex flex-col gap-3"
         onSubmit={(e) => {
@@ -327,20 +358,15 @@ function TokenDialog({ onMake, onClose }: { onMake: (name: string, pt: string, c
           onClose();
         }}
       >
+        {tokens.length > 0 && <h3 className="m-0 text-[14px] font-semibold">Something else</h3>}
         <label className="flex flex-col gap-1 text-[14px] text-soft">
           Name
-          <input className={fieldClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Goblin, Treasure, Clue…" autoFocus />
+          <input className={fieldClass} value={name} onChange={(e) => setName(e.target.value)} placeholder="Goblin, Treasure, Clue…" autoFocus={!tokens.length} />
         </label>
-        <div className="flex gap-3">
-          <label className="flex flex-1 flex-col gap-1 text-[14px] text-soft">
-            Power/toughness (optional)
-            <input className={fieldClass} value={pt} onChange={(e) => setPt(e.target.value)} placeholder="1/1" />
-          </label>
-          <label className="flex w-28 flex-col gap-1 text-[14px] text-soft">
-            How many
-            <input className={fieldClass} type="number" min={1} max={20} value={count} onChange={(e) => setCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))} />
-          </label>
-        </div>
+        <label className="flex flex-col gap-1 text-[14px] text-soft">
+          Power/toughness (optional)
+          <input className={fieldClass} value={pt} onChange={(e) => setPt(e.target.value)} placeholder="1/1" />
+        </label>
         <Button type="submit" className="self-start" disabled={!name.trim()}>
           Create
         </Button>
@@ -350,11 +376,13 @@ function TokenDialog({ onMake, onClose }: { onMake: (name: string, pt: string, c
 }
 
 /** Every move for one card: fixed at the bottom so it works the same on a phone. */
-function CardSheet({ card, game, act, onClose }: { card: PlayCard; game: Game; act: (f: (g: Game) => Game) => void; onClose: () => void }) {
+function CardSheet({ card, game, tokens, act, onClose }: { card: PlayCard; game: Game; tokens: DeckToken[]; act: (f: (g: Game) => Game) => void; onClose: () => void }) {
   const inPlay = card.zone === 'battlefield' || card.zone === 'lands';
   const [choosing, setChoosing] = useState(false);
   const targets = mutateTargets(game, card.uid);
   const pile = pieces(card);
+  // What this card makes, or any card in its mutated pile.
+  const makes = tokens.filter((t) => pile.some((c) => !c.token && t.makers.includes(c.entry.name)));
   const to = (zone: Zone, where?: 'top' | 'bottom') => {
     act((g) => moveTo(g, card.uid, zone, where));
     onClose();
@@ -440,6 +468,11 @@ function CardSheet({ card, game, act, onClose }: { card: PlayCard; game: Game; a
               </button>
             </span>
           )}
+          {makes.map((t) => (
+            <Button key={t.card.id} variant="outline" className={small} onClick={() => act((g) => createTokenCards(g, t.card))}>
+              {`Create ${tokenLabel(t.card)}`}
+            </Button>
+          ))}
           <span className="mx-1 text-[13px] text-muted">Move to</span>
           {dests
             .filter(([z, , where]) => z !== card.zone || where)
@@ -494,6 +527,7 @@ export function PlaytestPage() {
   const planId = params.get('plan');
   const current = useMemo(() => entriesFor(planId), [main, side, deck, planId]);
   const entries = current?.entries;
+  const tokens = useDeckTokens(entries);
   // The game and every earlier state, for undo.
   const [state, setState] = useState<{ game: Game | null; past: Game[] }>({ game: null, past: [] });
   const game = state.game;
@@ -675,13 +709,15 @@ export function PlaytestPage() {
         </p>
       </div>
 
-      {selectedCard && <CardSheet key={selectedCard.uid} card={selectedCard} game={game} act={act} onClose={closeSheet} />}
+      {selectedCard && <CardSheet key={selectedCard.uid} card={selectedCard} game={game} tokens={tokens} act={act} onClose={closeSheet} />}
       {dialog?.kind === 'search' && <SearchDialog game={game} onPick={(uid, z, sh) => act((g) => tutor(g, uid, z, { shuffle: sh }))} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'top' && (
         <TopDialog cards={dialog.uids.map((u) => game.cards.find((c) => c.uid === u)!).filter(Boolean)} onDone={(plan) => act((g) => arrangeTop(g, plan))} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === 'token' && (
         <TokenDialog
+          tokens={tokens}
+          onPick={(t, n) => act((g) => createTokenCards(g, t.card, n))}
           onMake={(name, pt, n) =>
             act((g) => {
               let next = g;

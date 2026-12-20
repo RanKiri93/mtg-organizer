@@ -59,3 +59,19 @@ export function checkDeck(main: ResolvedEntry[], side: ResolvedEntry[], format: 
 }
 
 export const problems = (checks: Check[]) => checks.filter((c) => c.severity !== 'ok');
+
+/**
+ * What would keep a finished deck out of a tournament, banned and not-legal
+ * cards first. Nothing for a deck still being built, or with no format to check.
+ */
+export function tournamentProblems(deck: { format: string; status?: 'building' }, main: ResolvedEntry[], side: ResolvedEntry[]): Check[] {
+  if (deck.status === 'building' || deck.format === 'other') return [];
+  const found = problems(checkDeck(main, side, deck.format));
+  return [...found.filter((c) => c.detail === 'format'), ...found.filter((c) => c.detail !== 'format')];
+}
+
+/** When the least recently fetched card's legality was looked up; undefined when a card isn't known at all. */
+export function legalityCheckedAt(entries: ResolvedEntry[]): number | undefined {
+  if (!entries.length || entries.some((e) => !e.card)) return undefined;
+  return Math.min(...entries.map((e) => e.card!.fetchedAt));
+}

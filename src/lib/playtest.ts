@@ -1,7 +1,9 @@
 // The solo playtest board's rules: zones, library order, moves, shuffles,
 // tokens and counters. Pure functions on a Game, so the page can keep an
 // undo history by holding on to earlier values.
+import type { Card } from './scryfall';
 import { shuffledLibrary, type ResolvedEntry } from './stats';
+import { tokenLabel } from './tokens';
 
 export type Zone = 'library' | 'hand' | 'battlefield' | 'lands' | 'graveyard' | 'exile';
 
@@ -84,7 +86,7 @@ export function mutateTargets(g: Game, id: string): PlayCard[] {
   return g.cards.filter((c) => {
     if (c.uid === id || !inPlay(c.zone)) return false;
     const type = c.entry.card?.typeLine.split('//')[0] ?? '';
-    return c.token ? !/\bHuman\b/i.test(c.entry.name) : /\bCreature\b/.test(type) && !/\bHuman\b/.test(type);
+    return c.token && !c.entry.card ? !/\bHuman\b/i.test(c.entry.name) : /\bCreature\b/.test(type) && !/\bHuman\b/.test(type);
   });
 }
 
@@ -187,6 +189,12 @@ export function createToken(g: Game, name: string, pt?: string): Game {
   const label = pt ? `${name} ${pt}` : name;
   const entry: ResolvedEntry = { name: label, quantity: 1 };
   return { ...g, cards: [...g.cards, { ...fresh(entry, 'battlefield'), token: true }] };
+}
+
+/** Puts `n` copies of a real token on the battlefield, picture and all. */
+export function createTokenCards(g: Game, card: Card, n = 1): Game {
+  const entry: ResolvedEntry = { name: tokenLabel(card), quantity: 1, card };
+  return { ...g, cards: [...g.cards, ...Array.from({ length: n }, () => ({ ...fresh(entry, 'battlefield'), token: true }))] };
 }
 
 export const update = (g: Game, id: string, change: Partial<PlayCard>): Game => ({ ...g, cards: g.cards.map((c) => (c.uid === id ? { ...c, ...change } : c)) });

@@ -132,7 +132,7 @@ export function finishChecks(main: ResolvedEntry[], side: ResolvedEntry[], forma
 
 /**
  * The copies still to buy for the whole deck: not owned, not basic lands, and
- * not already on the wish list for this deck (`wished`, by sameCardKey).
+ * not already on the wish list (`wished`, by sameCardKey; see wishedFor).
  */
 export function cardsToBuy(entries: ResolvedEntry[], owned: Map<string, number> | undefined, wished: Map<string, number>): (WishLine & { card?: Card })[] {
   const copies = new Map<string, { name: string; quantity: number; card?: Card }>();

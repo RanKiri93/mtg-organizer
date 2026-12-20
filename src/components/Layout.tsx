@@ -1,6 +1,7 @@
 import { NavLink, Outlet } from 'react-router';
 import { AccountButton } from './Account';
 import { UpdateBanner } from './UpdateBanner';
+import { BackupButton } from './BackupDialog';
 
 const links = [
   { to: '/', label: 'Decks', end: true },
@@ -44,6 +45,9 @@ export function Layout() {
       <main className="mx-auto max-w-[1200px] px-4 sm:px-6">
         <Outlet />
       </main>
+      <footer className="mx-auto mt-12 flex print:hidden max-w-[1200px] justify-center px-4 sm:px-6">
+        <BackupButton />
+      </footer>
     </div>
   );
 }

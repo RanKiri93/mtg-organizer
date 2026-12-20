@@ -3,10 +3,10 @@
 // switch to a finished deck. Nothing on the checklist blocks it.
 import { useMemo, useState } from 'react';
 import { addToWishlist, updateDeck, useWishlist } from '../../data/repo';
-import { sameCardKey } from '../../lib/scryfall';
 import type { Deck, DeckBrief } from '../../data/db';
 import type { ResolvedEntry } from '../../lib/stats';
 import { cardsToBuy, finishChecks } from '../../lib/buildPlan';
+import { wishedFor } from '../../lib/wishlist';
 import { Button } from '../ui';
 
 const usd = (n: number) => `$${n.toFixed(2)}`;
@@ -17,12 +17,12 @@ export function BuildFinish({ deck, brief, main, side, owned, dirty, onCancel }:
   const [added, setAdded] = useState(false);
 
   const checks = finishChecks(main, side, deck.format, brief, owned);
-  // Copies already on the wish list for this deck don't count again.
-  const wished = useMemo(() => new Map((wishlist ?? []).map((w) => [sameCardKey(w.name), w.decks.find((d) => d.deckId === deck.id)?.quantity ?? 0])), [wishlist, deck.id]);
+  // Copies already on the wish list for this deck or added by hand don't count again.
+  const wished = useMemo(() => wishedFor(wishlist ?? [], deck.id), [wishlist, deck.id]);
   const toBuy = wishlist ? cardsToBuy([...main, ...side], owned, wished) : [];
   const copies = toBuy.reduce((n, l) => n + l.quantity, 0);
   const cost = toBuy.reduce((n, l) => n + (l.priceUsd ?? 0) * l.quantity, 0);
-  const onList = [...wished.values()].reduce((n, q) => n + q, 0);
+  const onList = cardsToBuy([...main, ...side], owned, new Map()).reduce((n, l) => n + l.quantity, 0) - copies;
 
   const addAll = async () => {
     setBusy(true);

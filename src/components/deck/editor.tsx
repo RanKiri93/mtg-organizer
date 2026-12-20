@@ -1,9 +1,10 @@
 // Draft-editing state for the deck page: undoable edits, swap mode, hover
 // previews and keyboard shortcuts. Rows and panels reach it through context.
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { Deck } from '../../data/db';
 import { diffDeck, withoutEmpty, type Board, type CardChange } from '../../lib/deckDiff';
-import { draftReducer, startDraft, type CardRef, type DraftAction, type DraftState, type Lists } from '../../lib/draft';
+import { draftReducer, rebaseDraft, startDraft, type CardRef, type DraftAction, type DraftState, type Lists } from '../../lib/draft';
+import { loadDraft, storeDraft } from '../../lib/draftStore';
 
 /** A single +1 / −1 / move the pointer is resting on, for the live impact preview. */
 export interface HoverChange {
@@ -19,6 +20,13 @@ export interface DeckEditor {
   draft: DraftState | null;
   changes: CardChange[];
   dirty: boolean;
+  /** The edits are safe on this device, so leaving the page doesn't lose them. */
+  kept: boolean;
+  /** When the edits were last touched, if they were made on an earlier visit. */
+  keptFrom?: number;
+  /** The reason typed for this change, saved with it. */
+  note: string;
+  setNote: (note: string) => void;
   canUndo: boolean;
   canRedo: boolean;
   dispatch: (action: DraftAction) => void;
@@ -34,17 +42,27 @@ export interface DeckEditor {
   saved: Lists;
 }
 
-export function useDeckEditorState(deck: Deck | null | undefined): DeckEditor | null {
-  const [draft, setDraft] = useState<DraftState | null>(null);
+/** For one deck per mount: edits left unsaved on an earlier visit are picked up where they were. */
+export function useDeckEditorState(deckId: string | undefined, deck: Deck | null | undefined): DeckEditor | null {
+  const [restored] = useState(() => (deckId ? loadDraft(deckId) : undefined));
+  const [draft, setDraft] = useState<DraftState | null>(restored?.draft ?? null);
+  const [note, setNote] = useState(restored?.note ?? '');
+  const [keptFrom, setKeptFrom] = useState(restored?.at);
+  const [kept, setKept] = useState(true);
   const [swapOut, setSwapOut] = useState<CardRef | null>(null);
   const [hover, setHover] = useState<HoverChange | null>(null);
-  const deckId = deck?.id;
-  useEffect(() => {
-    setDraft(null);
-    setSwapOut(null);
-  }, [deckId]);
 
   const saved = useMemo<Lists | null>(() => (deck ? { main: deck.main, side: deck.side } : null), [deck]);
+  // The deck was saved with other lists since the draft began: carry the edits over to them.
+  const current = saved && draft ? rebaseDraft(draft, saved) : draft;
+  if (current !== draft) {
+    setDraft(current);
+    if (!current) {
+      setNote('');
+      setKeptFrom(undefined);
+    }
+  }
+
   const lists = draft?.lists ?? saved;
   const changes = useMemo(() => (saved && draft ? diffDeck(saved, { main: withoutEmpty(draft.lists.main), side: withoutEmpty(draft.lists.side) }) : []), [saved, draft]);
 
@@ -52,7 +70,22 @@ export function useDeckEditorState(deck: Deck | null | undefined): DeckEditor | 
   const discard = useCallback(() => {
     setDraft(null);
     setSwapOut(null);
-  }, []);
+    setNote('');
+    setKeptFrom(undefined);
+    // Now rather than in the effect below, which doesn't run if the page is left at the same moment.
+    if (deckId) storeDraft(deckId, undefined);
+  }, [deckId]);
+
+  const dirty = changes.length > 0;
+  const stored = useRef<{ draft: DraftState; note: string } | undefined>(restored);
+  useEffect(() => {
+    if (!deckId || !saved) return;
+    // Opening the page isn't an edit, so what was restored keeps its date.
+    if (dirty && draft === stored.current?.draft && note === stored.current?.note) return;
+    stored.current = dirty && draft ? { draft, note } : undefined;
+    setKept(storeDraft(deckId, stored.current && { ...stored.current, at: Date.now() }));
+  }, [deckId, saved, draft, note, dirty]);
+
   const add = useCallback(
     (name: string, board: Board) => {
       if (swapOut) {
@@ -68,7 +101,11 @@ export function useDeckEditorState(deck: Deck | null | undefined): DeckEditor | 
     lists,
     draft,
     changes,
-    dirty: changes.length > 0,
+    dirty,
+    kept,
+    keptFrom,
+    note,
+    setNote,
     canUndo: !!draft?.past.length,
     canRedo: !!draft?.future.length,
     dispatch,

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
+import { Capacitor } from '@capacitor/core';
 import type { Deck } from '../../data/db';
 import { exportDeck, type ExportFormat } from '../../lib/exportDeck';
 
@@ -64,6 +65,12 @@ export function ExportMenu({ deck }: { deck: Deck }) {
           {deck.sideboardGuides.length > 0 && (
             <Link role="menuitem" to={`/decks/${deck.id}/sideboard`} className={item}>
               Sideboard sheet
+            </Link>
+          )}
+          {/* Proxies are for printing, which the phone app can't do. */}
+          {!Capacitor.isNativePlatform() && (
+            <Link role="menuitem" to={`/decks/${deck.id}/proxies`} className={item}>
+              Print proxies
             </Link>
           )}
         </div>

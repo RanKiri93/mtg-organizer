@@ -1,19 +1,25 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { motion } from 'motion/react';
 import type { Deck } from '../data/db';
-import { useCard, useDecks, useResolvedEntries } from '../data/repo';
+import { useCachedEntries, useCard, useDecks, useFreshDeckCards } from '../data/repo';
 import { ManaRing, colorShares } from '../components/deck/palette';
+import { loadDraft } from '../lib/draftStore';
+import { tournamentProblems } from '../lib/legality';
 import { formatRecord, record } from '../lib/matches';
 import { createExampleDeck } from '../data/exampleDeck';
 import { Button, Chip } from '../components/ui';
+import { RecentlyDeleted, UndoDelete } from '../components/RecentlyDeleted';
 
 const count = (d: Deck) => d.main.reduce((n, e) => n + e.quantity, 0);
 
 function DeckTile({ deck, index }: { deck: Deck; index: number }) {
   const cover = useCard(deck.coverCard);
-  const entries = useResolvedEntries(deck.main).entries;
+  const entries = useCachedEntries(deck.main);
+  const side = useCachedEntries(deck.side);
   const shares = entries ? colorShares(entries) : [];
+  const issues = useMemo(() => (entries && side ? tournamentProblems(deck, entries, side) : []), [deck, entries, side]);
+  const unsaved = useMemo(() => !!loadDraft(deck.id), [deck]);
   return (
     <motion.li initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: index * 0.05, duration: 0.4, ease: 'easeOut' }}>
       <Link
@@ -45,12 +51,20 @@ function DeckTile({ deck, index }: { deck: Deck; index: number }) {
             <Chip>{deck.format[0].toUpperCase() + deck.format.slice(1)}</Chip>
             {deck.archetype && <Chip>{deck.archetype}</Chip>}
             {deck.status === 'building' && <span className="rounded-full bg-warn-bg/90 px-3 py-1.5 text-[13px] font-semibold text-warn backdrop-blur-md">Building</span>}
+            {unsaved && <span className="rounded-full bg-warn-bg/90 px-3 py-1.5 text-[13px] font-semibold text-warn backdrop-blur-md">Unsaved changes</span>}
+            {issues.length > 0 && <span className="rounded-full bg-minus-bg/90 px-3 py-1.5 text-[13px] font-semibold text-minus backdrop-blur-md">Not legal</span>}
           </div>
           <h2 className="m-0 font-display text-[28px] font-extrabold leading-none tracking-tight">{deck.name}</h2>
           <p className="m-0 mt-1.5 text-[13px] text-soft">
             {count(deck)} cards{deck.side.length ? ` · ${deck.side.reduce((n, e) => n + e.quantity, 0)} sideboard` : ''}
             {deck.matches?.length ? ` · ${formatRecord(record(deck.matches))} in matches` : ''}
           </p>
+          {issues.length > 0 && (
+            <p className="m-0 mt-1 text-[13px] text-minus">
+              {issues[0].text}
+              {issues.length > 1 && ` · ${issues.length - 1} more issue${issues.length === 2 ? '' : 's'}`}
+            </p>
+          )}
         </div>
       </Link>
     </motion.li>
@@ -84,7 +98,9 @@ function ExampleButton({ variant }: { variant: 'solid' | 'outline' }) {
 
 export function DeckLibrary() {
   const decks = useDecks();
+  useFreshDeckCards(decks);
   if (!decks) return null;
+  const played = decks.filter((d) => d.matches?.length);
 
   return (
     <div>
@@ -100,6 +116,18 @@ export function DeckLibrary() {
           </Link>
         </div>
       </div>
+
+      {played.length > 0 && (
+        <Link to="/results" className="mb-4 flex min-h-11 flex-wrap items-center gap-x-3 rounded-[var(--radius-panel)] bg-panel px-5 py-3 text-bone no-underline hover:bg-raised">
+          <span className="font-semibold">Results</span>
+          <span className="text-soft">{`${formatRecord(record(played.flatMap((d) => d.matches!)))} in matches with ${played.length} deck${played.length === 1 ? '' : 's'}`}</span>
+          <span aria-hidden="true" className="ml-auto text-muted">
+            →
+          </span>
+        </Link>
+      )}
+
+      <UndoDelete />
 
       {decks.length === 0 ? (
         <div className="rounded-[var(--radius-hero)] bg-panel px-6 py-16 text-center">
@@ -122,6 +150,8 @@ export function DeckLibrary() {
           ))}
         </ul>
       )}
+
+      <RecentlyDeleted />
     </div>
   );
 }

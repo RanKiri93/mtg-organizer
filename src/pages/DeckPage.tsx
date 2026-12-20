@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link, useBlocker, useNavigate, useParams } from 'react-router';
 import { AnimatePresence, motion } from 'motion/react';
+import { TRASH_DAYS } from '../data/trash';
 import { addToWishlist, copyDeck, deleteDeck, saveDeckList, updateDeck, useCard, useDeck, useOwnedMap, useResolvedEntries } from '../data/repo';
 import { countCards, withoutEmpty } from '../lib/deckDiff';
 import { checkDeck, problems } from '../lib/legality';
+import { loadGame } from '../lib/game/keptGame';
+import { loadMatch } from '../lib/liveMatch';
 import { staleLines } from '../lib/guides';
 import { isBasicLand } from '../lib/wishlist';
 import { curveCounts, isLand, keyNumbers, type ResolvedEntry } from '../lib/stats';
@@ -49,7 +52,7 @@ export function DeckPage() {
 function DeckView({ id }: { id: string | undefined }) {
   const deck = useDeck(id);
   const navigate = useNavigate();
-  const editor = useDeckEditorState(deck);
+  const editor = useDeckEditorState(id, deck);
   const [chatOpen, setChatOpen] = useState(false);
   const [showIssues, setShowIssues] = useState(false);
   const closeChat = useCallback(() => setChatOpen(false), []);
@@ -63,23 +66,32 @@ function DeckView({ id }: { id: string | undefined }) {
   const cover = useCard(deck?.coverCard);
   const owned = useOwnedMap();
   const artColor = useArtColor(cover?.artCrop);
+  const unfinished = useMemo(() => !!id && !!loadGame(id), [id]);
 
   useEditorShortcuts(editor);
 
-  // Don't lose unsaved edits to a stray click or a closed tab.
+  // Unsaved edits wait on this device, so leaving is fine. Ask only before this deck's other pages
+  // (playtest, sheets, edit list), which use the saved list, or when the browser couldn't keep the edits.
+  const kept = !!editor?.kept;
   const copied = useRef(false);
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && !copied.current && currentLocation.pathname !== nextLocation.pathname);
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      dirty && !copied.current && currentLocation.pathname !== nextLocation.pathname && (!kept || nextLocation.pathname.startsWith(`/decks/${id}/`)),
+  );
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
-    if (confirm('Discard your unsaved deck changes?')) blocker.proceed();
+    const question = kept
+      ? 'That page uses the deck as you last saved it, without your unsaved changes. They will still be here when you come back. Continue?'
+      : 'Discard your unsaved deck changes?';
+    if (confirm(question)) blocker.proceed();
     else blocker.reset();
-  }, [blocker]);
+  }, [blocker, kept]);
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty || kept) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  }, [dirty, kept]);
 
   const shares = useMemo(() => (liveMain ? colorShares(liveMain) : []), [liveMain]);
   const theme = useMemo(() => deckThemeVars(shares, artColor), [shares, artColor]);
@@ -102,9 +114,9 @@ function DeckView({ id }: { id: string | undefined }) {
   const issues = problems(checks);
 
   const remove = async () => {
-    if (!confirm(`Delete “${deck.name}”? This can't be undone.`)) return;
+    if (!confirm(`Delete “${deck.name}”? You can restore it from Recently deleted on this device for ${TRASH_DAYS} days.`)) return;
     await deleteDeck(deck.id);
-    navigate('/');
+    navigate('/', { state: { deleted: deck.id } });
   };
 
   // Save-bar figures: price change, cards to buy, and plans this change would break.
@@ -138,6 +150,8 @@ function DeckView({ id }: { id: string | undefined }) {
     const copyId = await copyDeck(deck.id, name);
     if (dirty && editor.draft) await saveDeckList(copyId, editor.draft.lists, '', {}, { swaps: editor.draft.swaps, ...(liveMain && { stats: { ...keyNumbers(liveMain), curve: curveCounts(liveMain) } }) });
     copied.current = true;
+    // They live in the copy now.
+    editor.discard();
     navigate(`/decks/${copyId}`);
     window.scrollTo(0, 0);
   };
@@ -202,11 +216,16 @@ function DeckView({ id }: { id: string | undefined }) {
               {deck.description && <p className="m-0 mt-3 max-w-[520px] text-soft">{deck.description}</p>}
             </div>
             <div className="flex flex-wrap gap-2.5">
+              {loadMatch(deck.id) && (
+                <Link to={`/decks/${deck.id}/match`} className="inline-flex min-h-11 items-center rounded-full bg-plus px-5 text-[15px] font-semibold text-ink no-underline">
+                  Resume match
+                </Link>
+              )}
               <Link to={`/decks/${deck.id}/playtest`} className="inline-flex min-h-11 items-center rounded-full bg-bone px-5 text-[15px] font-semibold text-ink no-underline hover:bg-white">
                 Playtest
               </Link>
               <Link to={`/decks/${deck.id}/vs`} className="inline-flex min-h-11 items-center rounded-full border border-bone/40 bg-ink/40 px-5 text-[15px] font-semibold text-bone no-underline backdrop-blur-md hover:bg-bone/10">
-                Play vs Claude
+                {unfinished ? 'Resume vs Claude' : 'Play vs Claude'}
               </Link>
               <Link to={`/decks/${deck.id}/edit`} className="inline-flex min-h-11 items-center rounded-full border border-bone/40 bg-ink/40 px-5 text-[15px] font-semibold text-bone no-underline backdrop-blur-md hover:bg-bone/10">
                 Edit list
@@ -244,14 +263,14 @@ function DeckView({ id }: { id: string | undefined }) {
             <KeyStats entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} format={deck.format} />
             <div className="flex flex-wrap gap-4">
               <CurvePanel entries={liveMain} preview={applyHover(liveMain, liveSide, editor.hover)} />
-              <DrawSimulator main={liveMain} side={liveSide} guides={deck.sideboardGuides} />
+              <DrawSimulator deckId={deck.id} main={liveMain} side={liveSide} guides={deck.sideboardGuides} />
             </div>
             <div className="flex flex-wrap gap-4">
               <SideboardGuides deck={deck} />
               <StrategyNotes deck={deck} />
             </div>
             <MatchLog key={deck.id} deck={deck} />
-            <Decklist main={main.entries!} side={side.entries!} owned={owned} format={deck.format} colors={colors} />
+            <Decklist deckId={deck.id} main={main.entries!} side={side.entries!} owned={owned} format={deck.format} colors={colors} />
             <ManaBase entries={liveMain} format={deck.format} colors={colors} owned={owned} />
             <DeckChat deck={deck} main={liveMain} side={liveSide} owned={owned} open={chatOpen} onClose={closeChat} />
             {!chatOpen && (

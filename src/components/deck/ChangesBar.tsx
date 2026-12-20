@@ -80,6 +80,8 @@ function Impact({ label, before, after, format, better }: { label: string; befor
   );
 }
 
+const keptFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
 const iconBtn = 'inline-flex size-9 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-soft hover:bg-line disabled:cursor-not-allowed disabled:opacity-30';
 
 export function ChangesBar({
@@ -105,7 +107,7 @@ export function ChangesBar({
   onSave: (note: string, addToWishlist: boolean) => Promise<void>;
 }) {
   const editor = useEditor();
-  const [note, setNote] = useState('');
+  const { note, setNote } = editor;
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   // Opt-in, and remembered: whoever ticks it once usually wants it every time.
@@ -117,7 +119,6 @@ export function ChangesBar({
     setSaving(true);
     try {
       await onSave(note, wishRef.current);
-      setNote('');
     } finally {
       setSaving(false);
     }
@@ -164,7 +165,7 @@ export function ChangesBar({
       <div className="mx-auto flex max-h-[60dvh] max-w-[1200px] flex-wrap items-end gap-x-5 gap-y-3 overflow-y-auto rounded-[var(--radius-panel)] border border-line bg-raised/95 p-4 shadow-[0_-12px_40px_rgba(0,0,0,0.5)] backdrop-blur-md">
         <div className="flex min-w-0 flex-[1_1_420px] flex-col gap-2">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted">
-            <span>{`Unsaved · ${count('Main', counts.main)} · ${count('Side', counts.side)}`}</span>
+            <span>{`Unsaved${editor.keptFrom ? ` since ${keptFormat.format(editor.keptFrom)}` : ''} · ${count('Main', counts.main)} · ${count('Side', counts.side)}`}</span>
             <span className="flex">
               <button type="button" className={iconBtn} aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)" disabled={!editor.canUndo} onClick={() => editor.dispatch({ type: 'undo' })}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h11a5 5 0 0 1 0 10h-3" /></svg>

@@ -2,7 +2,9 @@
 //
 // The app keeps reading and writing IndexedDB (so it stays fast and works
 // offline); this module mirrors those writes up and applies remote changes
-// down. Conflicts resolve per deck and per card: the newer `updatedAt` wins.
+// down. For cards the newer `updatedAt` wins. Two copies of a deck are merged
+// (see ../lib/mergeDeck), because a whole deck going up from a device that was
+// offline would otherwise wipe out what another device changed meanwhile.
 // Deletions are kept as tombstones so another device can't bring them back.
 //
 // Firestore layout, all under users/{uid}:
@@ -16,6 +18,8 @@ import { useSyncExternalStore } from 'react';
 import { collection, doc, onSnapshot, setDoc, writeBatch, type DocumentChange, type Firestore, type QuerySnapshot } from 'firebase/firestore';
 import { db, type Deck, type OwnedCard, type WishItem } from './db';
 import { cloud } from './firebase';
+import { mergeDecks, sameDeck } from '../lib/mergeDeck';
+import { moveToTrash } from './trash';
 
 // --- Status ----------------------------------------------------------------
 
@@ -174,7 +178,7 @@ export function stopSync() {
 /** `allRemote` is given on the first snapshot: local decks not in it are uploaded. */
 async function applyDecks(changes: DocumentChange[], allRemote?: Set<string>) {
   const upload: Deck[] = [];
-  await db.transaction('rw', db.decks, async () => {
+  await db.transaction('rw', db.decks, db.chats, db.trash, async () => {
     for (const ch of changes) {
       const id = ch.doc.id;
       const local = await db.decks.get(id);
@@ -184,10 +188,16 @@ async function applyDecks(changes: DocumentChange[], allRemote?: Set<string>) {
         continue;
       }
       const remote = ch.doc.data() as DeckDoc;
-      if (local && local.updatedAt > remote.updatedAt) upload.push(local);
-      else if ('deleted' in remote) {
-        if (local) await db.decks.delete(id);
-      } else if (!local || local.updatedAt < remote.updatedAt) await db.decks.put(remote);
+      if ('deleted' in remote) {
+        // Deleted on another device: keep it restorable here too, unless it was changed here since.
+        if (local && local.updatedAt > remote.updatedAt) upload.push(local);
+        else if (local) await moveToTrash(id, remote.updatedAt);
+      } else if (!local) await db.decks.put(remote);
+      else {
+        const merged = mergeDecks(local, remote);
+        if (!sameDeck(merged, local)) await db.decks.put(merged);
+        if (!sameDeck(merged, remote)) upload.push(merged);
+      }
     }
     if (allRemote) for (const d of await db.decks.toArray()) if (!allRemote.has(d.id)) upload.push(d);
   });

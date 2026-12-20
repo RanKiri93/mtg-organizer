@@ -1,9 +1,12 @@
 // Results of matches played with the deck: a quick form to log one, the record
 // overall and per opponent, and the matches themselves, newest first.
 import { useId, useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
 import type { Deck, MatchResult } from '../../data/db';
-import { deleteMatch, saveMatch } from '../../data/repo';
-import { SCORES, byOpponent, byStart, formatRecord, newestFirst, outcome, record, suggestOpponents, winRate, type MatchRecord } from '../../lib/matches';
+import { deleteMatch, saveMatch, useDecks } from '../../data/repo';
+import { loadMatch } from '../../lib/liveMatch';
+import { SCORES, byOpponent, byStart, dayOf, formatRecord, newestFirst, outcome, playedAt, record, suggestOpponents, winRate, type MatchRecord } from '../../lib/matches';
+import { otherMatches } from '../../lib/results';
 import { Button, Panel, fieldClass, pct } from '../ui';
 
 const SHOWN = 5;
@@ -21,11 +24,16 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
   const [score, setScore] = useState<readonly [number, number] | null>(match ? [match.won, match.lost] : null);
   const [note, setNote] = useState(match?.note ?? '');
   const [start, setStart] = useState<MatchResult['start']>(match?.start);
+  // When it's being logged, or when it was: the date field starts there.
+  const [at] = useState(() => match?.at ?? Date.now());
+  const [day, setDay] = useState(() => dayOf(at));
   const group = useId();
+  const decks = useDecks();
   const suggestions = suggestOpponents(
     deck.sideboardGuides.map((g) => g.opponent),
     deck.matches ?? [],
     opponent,
+    otherMatches(decks ?? [], deck),
   ).slice(0, SUGGESTED);
 
   const save = async (e: FormEvent) => {
@@ -33,7 +41,7 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
     if (!score) return;
     await saveMatch(deck.id, {
       id: match?.id ?? crypto.randomUUID(),
-      at: match?.at ?? Date.now(),
+      at: playedAt(day, at, (deck.matches ?? []).filter((m) => m.id !== match?.id)),
       opponent: opponent.trim().replace(/\s+/g, ' ') || 'Unknown deck',
       won: score[0],
       lost: score[1],
@@ -102,6 +110,10 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
         </div>
       </div>
       <label className="block">
+        <span className="mb-1.5 block text-[13px] text-muted">Date played</span>
+        <input type="date" required className={`${fieldClass} min-h-11 max-w-56 [color-scheme:dark]`} value={day} min="1993-01-01" max={dayOf(Math.max(at, Date.now()))} onChange={(e) => setDay(e.target.value)} />
+      </label>
+      <label className="block">
         <span className="mb-1.5 block text-[13px] text-muted">Note (optional)</span>
         <input className={fieldClass} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What decided it?" autoComplete="off" />
       </label>
@@ -139,16 +151,21 @@ export function MatchLog({ deck }: { deck: Deck }) {
       title="Matches"
       action={
         editing !== 'new' && (
-          <Button variant="outline" onClick={() => setEditing('new')}>
-            Log a match
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Link to={`/decks/${deck.id}/match`} className="inline-flex min-h-11 items-center rounded-full bg-bone px-5 text-[15px] font-semibold text-ink no-underline hover:bg-white">
+              {loadMatch(deck.id) ? 'Resume match' : 'Start a match'}
+            </Link>
+            <Button variant="outline" onClick={() => setEditing('new')}>
+              Log a result
+            </Button>
+          </div>
         )
       }
     >
       <div className="flex flex-col gap-5">
         {editing === 'new' && <MatchForm deck={deck} onDone={() => setEditing(null)} />}
         {matches.length === 0 ? (
-          editing !== 'new' && <p className="m-0 text-soft">No matches yet. Log your results to see your win rate against each deck.</p>
+          editing !== 'new' && <p className="m-0 text-soft">No matches yet. Start one to keep life totals while you play, or log a result afterwards, and see your win rate against each deck.</p>
         ) : (
           <div className="flex flex-wrap gap-x-8 gap-y-6">
             <div className="min-w-0 flex-[1_1_300px]">

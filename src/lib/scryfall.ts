@@ -33,13 +33,15 @@ export interface Card {
   power?: string;
   toughness?: string;
   loyalty?: string;
+  /** Scryfall ids of the tokens and emblems this card makes; missing when it makes none. */
+  tokenIds?: string[];
   /** Shape version of this cached record; older records are refetched. */
   v?: number;
   fetchedAt: number;
 }
 
 /** Bump when Card gains fields, so cached cards get refetched. */
-export const CARD_VERSION = 4;
+export const CARD_VERSION = 5;
 
 interface ScryfallFace {
   name: string;
@@ -56,6 +58,7 @@ interface ScryfallFace {
 
 interface ScryfallCard extends ScryfallFace {
   id: string;
+  set_name?: string;
   oracle_id?: string;
   cmc: number;
   color_identity: string[];
@@ -63,6 +66,8 @@ interface ScryfallCard extends ScryfallFace {
   legalities: Record<string, string>;
   prices: { usd?: string | null; eur?: string | null };
   purchase_uris?: { cardmarket?: string };
+  /** Cards this one goes with: the tokens it makes, meld partners, and itself. */
+  all_parts?: { id: string; component: string; type_line: string }[];
 }
 
 let nextRequest = 0;
@@ -92,6 +97,8 @@ export const sameCard = (a: string, b: string) => sameCardKey(a) === sameCardKey
 export const findCard = <T extends { name: string }>(list: T[], name: string) => list.find((e) => e.name === name) ?? list.find((e) => sameCard(e.name, name));
 
 function toCard(c: ScryfallCard): Card {
+  // Scryfall files emblems under "combo_piece", with helper cards nobody puts on the table.
+  const makes = (c.all_parts ?? []).filter((p) => p.id !== c.id && (p.component === 'token' || p.type_line.startsWith('Emblem')));
   const front = c.card_faces?.[0];
   const faces = c.card_faces ?? [];
   const images = c.image_uris ?? front?.image_uris;
@@ -120,6 +127,7 @@ function toCard(c: ScryfallCard): Card {
     power: c.power ?? front?.power,
     toughness: c.toughness ?? front?.toughness,
     loyalty: c.loyalty ?? front?.loyalty,
+    ...(makes.length > 0 && { tokenIds: makes.map((p) => p.id) }),
     v: CARD_VERSION,
     fetchedAt: Date.now(),
   };
@@ -148,6 +156,66 @@ export async function fetchCardsByName(names: string[], onProgress?: (done: numb
     notFound.push(...body.not_found.map((n) => n.name));
   }
   return { found, notFound };
+}
+
+/** Looks up exact printings by Scryfall id. Ids Scryfall doesn't know are left out. */
+export async function fetchCardsById(ids: string[]): Promise<Card[]> {
+  const found: Card[] = [];
+  for (let i = 0; i < ids.length; i += 75) {
+    const res = await throttledFetch(`${API}/cards/collection`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifiers: ids.slice(i, i + 75).map((id) => ({ id })) }),
+    }, true);
+    if (!res.ok) throw new Error(`Scryfall lookup failed (${res.status})`);
+    found.push(...((await res.json()) as { data: ScryfallCard[] }).data.map(toCard));
+  }
+  return found;
+}
+
+/** The printing of a card that costs least, in dollars. */
+export interface CheapestPrint {
+  oracleId: string;
+  /** This printing's id, set and price; missing when Scryfall has no price for any printing. */
+  id?: string;
+  set?: string;
+  priceUsd?: number;
+  /** This printing's page on Cardmarket. */
+  cardmarketUrl?: string;
+  fetchedAt: number;
+}
+
+/** Scryfall takes a search of up to 1,000 characters, and each card needs about 50. */
+const PRINTS_PER_SEARCH = 15;
+/**
+ * Only copies you could play: gold-bordered championship decks, Collectors'
+ * Edition and the 30th Anniversary cards are often far cheaper, but aren't
+ * allowed at a tournament.
+ */
+const PLAYABLE = 'game:paper usd>0 -st:memorabilia -border:gold -is:oversized';
+
+/** Looks up the cheapest printing of each card by oracle id. Every id gets an answer, also when no printing has a price. */
+export async function fetchCheapestPrints(oracleIds: string[]): Promise<CheapestPrint[]> {
+  const out: CheapestPrint[] = [];
+  for (let i = 0; i < oracleIds.length; i += PRINTS_PER_SEARCH) {
+    const ids = oracleIds.slice(i, i + PRINTS_PER_SEARCH);
+    const q = `(${ids.map((id) => `oracleid:${id}`).join(' or ')}) ${PLAYABLE} prefer:usd-low`;
+    const res = await throttledFetch(`${API}/cards/search?${new URLSearchParams({ q, unique: 'cards' })}`, undefined, true);
+    // Scryfall answers 404 when nothing matches: none of these has a price.
+    if (!res.ok && res.status !== 404) throw new Error(`Scryfall search failed (${res.status})`);
+    const found = res.ok ? ((await res.json()) as { data: ScryfallCard[] }).data : [];
+    const byId = new Map(found.map((c) => [c.oracle_id, c]));
+    for (const oracleId of ids) {
+      const c = byId.get(oracleId);
+      const usd = Number(c?.prices.usd);
+      out.push({
+        oracleId,
+        ...(c && usd > 0 && { id: c.id, set: c.set_name, priceUsd: usd, cardmarketUrl: c.purchase_uris?.cardmarket }),
+        fetchedAt: Date.now(),
+      });
+    }
+  }
+  return out;
 }
 
 export async function autocomplete(query: string): Promise<string[]> {

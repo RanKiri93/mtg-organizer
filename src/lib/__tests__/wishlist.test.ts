@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { cardmarketLink, isBasicLand, mergeWish, totals, unitPrice, wishText } from '../wishlist';
-import type { Card } from '../scryfall';
+import { cardmarketLink, cheaperPrint, isBasicLand, mergeWish, pricedCard, totals, unitPrice, wishText } from '../wishlist';
+import type { Card, CheapestPrint } from '../scryfall';
 
 describe('wish list', () => {
   it('leaves out basic lands, snow ones included', () => {
@@ -46,5 +46,30 @@ describe('wish list', () => {
     expect(wishText([{ name: 'Lightning Bolt', quantity: 4 }, { name: 'Gone', quantity: 0 }, { name: 'Fable of the Mirror-Breaker // Reflection of Kiki-Jiki', quantity: 1 }])).toBe('4 Lightning Bolt\n1 Fable of the Mirror-Breaker // Reflection of Kiki-Jiki');
     expect(cardmarketLink('Lightning Bolt', { cardmarketUrl: 'https://cm/x' })).toBe('https://cm/x');
     expect(cardmarketLink('Lightning Bolt')).toBe('https://www.cardmarket.com/en/Magic/Products/Search?searchString=Lightning%20Bolt');
+  });
+});
+
+describe('cheapest printing', () => {
+  const card = (c: Partial<Card>) => ({ id: 'default', ...c }) as Card;
+  const print = (p: Partial<CheapestPrint>): CheapestPrint => ({ oracleId: 'o', id: 'other', set: 'Theros', priceUsd: 7.24, fetchedAt: 0, ...p });
+
+  it('is offered only when another printing really saves something', () => {
+    expect(cheaperPrint(card({ priceUsd: 8.66 }), print({}))).toMatchObject({ set: 'Theros', priceUsd: 7.24 });
+    expect(cheaperPrint(card({ priceUsd: 0.3 }), print({ priceUsd: 0.25 }))).toBeDefined();
+    expect(cheaperPrint(card({ priceUsd: 0.3 }), print({ priceUsd: 0.27 }))).toBeUndefined();
+    expect(cheaperPrint(card({ priceUsd: 7 }), print({}))).toBeUndefined();
+    // The same printing, priced on another day.
+    expect(cheaperPrint(card({ priceUsd: 8.66 }), print({ id: 'default' }))).toBeUndefined();
+    // Euros and dollars can't be compared.
+    expect(cheaperPrint(card({ priceEur: 9 }), print({}))).toBeUndefined();
+    expect(cheaperPrint(card({ priceUsd: 8.66 }), print({ id: undefined, set: undefined, priceUsd: undefined }))).toBeUndefined();
+  });
+
+  it('stands in for a default printing without any price', () => {
+    const priced = pricedCard(card({}), print({ cardmarketUrl: 'u' }));
+    expect(priced).toMatchObject({ id: 'other', priceUsd: 7.24, cardmarketUrl: 'u' });
+    expect(cheaperPrint(priced, print({}))).toBeUndefined();
+    expect(pricedCard(card({ priceEur: 9 }), print({}))).toEqual(card({ priceEur: 9 }));
+    expect(pricedCard(undefined, print({}))).toBeUndefined();
   });
 });

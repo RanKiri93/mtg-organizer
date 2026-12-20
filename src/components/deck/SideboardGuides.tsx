@@ -9,7 +9,7 @@ import { fixGuide, playableGuides, staleLines } from '../../lib/guides';
 
 const sum = (es: DeckEntry[]) => es.reduce((n, e) => n + e.quantity, 0);
 
-function Swaps({ kind, entries }: { kind: 'in' | 'out'; entries: DeckEntry[] }) {
+export function Swaps({ kind, entries }: { kind: 'in' | 'out'; entries: DeckEntry[] }) {
   const isIn = kind === 'in';
   return (
     <div>

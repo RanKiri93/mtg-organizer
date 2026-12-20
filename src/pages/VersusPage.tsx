@@ -39,6 +39,7 @@ import {
 } from '../lib/game/engine';
 import { applyAction, badReferences, describe, warnings, type AiAction, type Window } from '../lib/game/actions';
 import { MODELS, errorMessage, requestMove, systemPrompt, type ClaudeSettings, type Effort, type ModelId } from '../lib/game/claude';
+import { gameDeck, loadGame, storeGame, type GameDeck, type KeptGame } from '../lib/game/keptGame';
 import { loadSettings, saveSettings } from '../lib/claudeShared';
 import { Button, Panel, fieldClass } from '../components/ui';
 import { CardSheet, GameCard, LifeBox, Row, type SheetAction } from '../components/versus/Board';
@@ -64,8 +65,9 @@ function canRespond(g: GameState, db: CardDb): boolean {
 
 const resolveStack = (g: GameState, db: CardDb) => cardsOf(g, 'you', 'stack').reduce((s, c) => resolveSpell(s, c.id, db), g);
 
-function Setup({ deck, onStart }: { deck: Deck; onStart: (opponent: Deck, settings: ClaudeSettings, first: Side) => void }) {
+function Setup({ deck, onStart, onResume }: { deck: Deck; onStart: (opponent: Deck, settings: ClaudeSettings, first: Side) => void; onResume: (kept: KeptGame, settings: ClaudeSettings) => void }) {
   const decks = useDecks();
+  const [kept] = useState(() => loadGame(deck.id));
   const [settings, setSettings] = useState(loadSettings);
   const [opponentId, setOpponentId] = useState<string>('');
   const [first, setFirst] = useState<'random' | Side>('random');
@@ -80,6 +82,12 @@ function Setup({ deck, onStart }: { deck: Deck; onStart: (opponent: Deck, settin
     if (opponent) onStart(opponent, { ...settings, apiKey: settings.apiKey.trim() }, first === 'random' ? (Math.random() < 0.5 ? 'you' : 'ai') : first);
   };
 
+  const resume = () => {
+    if (!kept) return;
+    saveSettings(settings);
+    onResume(kept, { ...settings, apiKey: settings.apiKey.trim() });
+  };
+
   return (
     <div className="flex flex-col gap-4">
       <div className="mt-2">
@@ -92,6 +100,20 @@ function Setup({ deck, onStart }: { deck: Deck; onStart: (opponent: Deck, settin
           combat damage; everything else is on the honor system.
         </p>
       </div>
+      {kept && (
+        <section aria-label="Unfinished game" className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-[var(--radius-panel)] bg-raised px-5 py-4 sm:px-6">
+          <div className="min-w-0">
+            <h2 className="m-0 font-display text-[22px] font-semibold">{`Unfinished game vs ${kept.opponent.name}`}</h2>
+            <p className="m-0 mt-1 text-[15px] text-soft">
+              {`${kept.game.phase === 'mulligan' ? 'Opening hands' : `Turn ${kept.game.turn}`} · You ${kept.game.players.you.life}, Claude ${kept.game.players.ai.life} · $${kept.spent.toFixed(2)} spent`}
+            </p>
+            <p className="m-0 mt-1 text-[13px] text-muted">{settings.apiKey.trim() ? 'Starting a new game replaces it.' : 'Enter your API key below to go on.'}</p>
+          </div>
+          <Button onClick={resume} disabled={!settings.apiKey.trim()}>
+            Resume game
+          </Button>
+        </section>
+      )}
       <div className="flex flex-wrap gap-4">
         <Panel title="Match" className="flex-[1_1_360px]">
           <div className="flex flex-col gap-5">
@@ -155,7 +177,7 @@ function Setup({ deck, onStart }: { deck: Deck; onStart: (opponent: Deck, settin
         </Panel>
       </div>
       <div>
-        <Button onClick={start} disabled={!settings.apiKey.trim() || !opponent}>
+        <Button variant={kept ? 'outline' : 'solid'} onClick={start} disabled={!settings.apiKey.trim() || !opponent}>
           Shuffle up
         </Button>
       </div>
@@ -273,26 +295,30 @@ function LibraryTools({ game, db, onChange }: { game: GameState; db: CardDb; onC
   );
 }
 
-function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; opponent: Deck; settings: ClaudeSettings; first: Side; onNewGame: () => void }) {
+function Game({ deck, opponent, settings, first, kept, onNewGame }: { deck: GameDeck; opponent: GameDeck; settings: ClaudeSettings; first: Side; /** An unfinished game to go on with, instead of dealing a new one. */ kept?: KeptGame; onNewGame: () => void }) {
   const [cardDb, setCardDb] = useState<CardDb | null>(null);
   const [loadError, setLoadError] = useState<string>();
   const [game, setGameState] = useState<GameState | null>(null);
-  const [past, setPast] = useState<GameState[]>([]);
+  const [past, setPast] = useState<GameState[]>(kept?.past ?? []);
   const [ai, setAi] = useState<AiStatus>({ kind: 'idle' });
-  const [spent, setSpent] = useState(0);
-  const [moves, setMoves] = useState(0);
+  const [spent, setSpent] = useState(kept?.spent ?? 0);
+  const [moves, setMoves] = useState(kept?.moves ?? 0);
   const [selected, setSelected] = useState<string | null>(null);
   const [attackers, setAttackers] = useState<string[] | null>(null);
   const [blocks, setBlocks] = useState<Record<string, string>>({});
-  const [autoAccept, setAutoAccept] = useState(false);
+  const [autoAccept, setAutoAccept] = useState(kept?.autoAccept ?? false);
+  /** False when the browser wouldn't store the game, so leaving would lose it. */
+  const [stored, setStored] = useState(true);
   const [proposalKey, setProposalKey] = useState(0);
   const gameRef = useRef<GameState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const busy = useRef(false);
   /** The decision Claude was in when a "look" effect paused it; it carries on after the arrange move. */
-  const resumeRef = useRef<Window | null>(null);
+  const resumeRef = useRef<Window | null>(kept?.resume ?? null);
+  /** The decision Claude still owed when a resumed game was left: asked again once the table is back. */
+  const owedRef = useRef<Window | null>(null);
 
-  // Cards for both decks, then the opening hands.
+  // Cards for both decks, then the opening hands, or the table as it was left.
   useEffect(() => {
     let live = true;
     (async () => {
@@ -303,9 +329,11 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
       names.forEach((n, i) => cards[i] && map.set(n, cards[i] as Card));
       if (!live) return;
       if (missing.length) setLoadError(`Scryfall doesn't recognise: ${missing.join(', ')}`);
-      const resolve = (d: Deck): ResolvedEntry[] => d.main.filter((e) => map.has(e.name) && e.quantity > 0).map((e) => ({ ...e, card: map.get(e.name) }));
+      const resolve = (d: GameDeck): ResolvedEntry[] => d.main.filter((e) => map.has(e.name) && e.quantity > 0).map((e) => ({ ...e, card: map.get(e.name) }));
       setCardDb(map);
-      const g = newGame(resolve(deck), resolve(opponent), map, first);
+      const g = kept?.game ?? newGame(resolve(deck), resolve(opponent), map, first);
+      if (kept?.waiting?.proposal) setAi({ kind: 'proposal', window: kept.waiting.window, ...kept.waiting.proposal });
+      else owedRef.current = kept?.waiting?.window ?? null;
       gameRef.current = g;
       setGameState(g);
     })().catch((e: Error) => live && setLoadError(e.message));
@@ -313,7 +341,7 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
       live = false;
       abortRef.current?.abort();
     };
-  }, [deck, opponent, first]);
+  }, [deck, opponent, first, kept]);
 
   const system = useMemo(() => (cardDb ? systemPrompt(opponent.name, opponent.main, cardDb) : ''), [cardDb, opponent]);
   // Your deck's colors theme the table, like on the deck page.
@@ -404,9 +432,39 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
     [cardDb, settings, system, autoAccept, finish],
   );
 
+  // Keeps the game on this device after every change, until someone wins.
+  useEffect(() => {
+    if (!game) return;
+    if (game.winner) {
+      storeGame(deck.id, undefined);
+      return;
+    }
+    const window = ai.kind === 'idle' ? owedRef.current : ai.window;
+    setStored(
+      storeGame(deck.id, {
+        deck: gameDeck(deck),
+        opponent: gameDeck(opponent),
+        game,
+        past,
+        ...(window && { waiting: { window, ...(ai.kind === 'proposal' && { proposal: { action: ai.action, warnings: ai.warnings } }) } }),
+        ...(resumeRef.current && { resume: resumeRef.current }),
+        spent,
+        moves,
+        autoAccept,
+        at: Date.now(),
+      }),
+    );
+  }, [game, past, ai, spent, moves, autoAccept, deck, opponent]);
+
   // Claude's main phases: keep asking for moves until it passes or attacks.
   useEffect(() => {
     if (!game || !cardDb || game.winner || ai.kind !== 'idle' || busy.current) return;
+    if (owedRef.current) {
+      const window = owedRef.current;
+      owedRef.current = null;
+      void ask(window);
+      return;
+    }
     // Finishing a "look" effect comes first, on either player's turn.
     if (game.pending) {
       void ask('resolve');
@@ -574,6 +632,12 @@ function Game({ deck, opponent, settings, first, onNewGame }: { deck: Deck; oppo
             </Button>
           </div>
         </div>
+
+        {!stored && !game.winner && (
+          <p role="status" className="m-0 rounded-xl bg-warn-bg px-4 py-3 text-sm text-warn">
+            This browser couldn't save the game. It will be lost if you leave this page.
+          </p>
+        )}
 
         {game.winner && (
           <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-panel)] bg-[color-mix(in_oklab,var(--deck-accent)_20%,var(--color-panel))] px-5 py-4">
@@ -746,9 +810,16 @@ export function VersusPage() {
   const { id } = useParams();
   const deck = useDeck(id);
   // The decks are copied when the match starts, so editing them elsewhere can't reset a game in progress.
-  const [match, setMatch] = useState<{ deck: Deck; opponent: Deck; settings: ClaudeSettings; first: Side } | null>(null);
+  const [match, setMatch] = useState<{ deck: GameDeck; opponent: GameDeck; settings: ClaudeSettings; first: Side; kept?: KeptGame } | null>(null);
   if (deck === undefined) return null;
   if (deck === null) return <p className="text-soft">That deck doesn't exist.</p>;
-  if (!match) return <Setup deck={deck} onStart={(opponent, settings, first) => setMatch({ deck, opponent, settings, first })} />;
-  return <Game deck={match.deck} opponent={match.opponent} settings={match.settings} first={match.first} onNewGame={() => setMatch(null)} />;
+  if (!match)
+    return (
+      <Setup
+        deck={deck}
+        onStart={(opponent, settings, first) => setMatch({ deck, opponent, settings, first })}
+        onResume={(kept, settings) => setMatch({ deck: kept.deck, opponent: kept.opponent, settings, first: kept.game.first, kept })}
+      />
+    );
+  return <Game deck={match.deck} opponent={match.opponent} settings={match.settings} first={match.first} kept={match.kept} onNewGame={() => setMatch(null)} />;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkDeck, copyLimit, formatProblem, problems } from '../legality';
+import { checkDeck, copyLimit, formatProblem, legalityCheckedAt, problems, tournamentProblems } from '../legality';
 import type { Card } from '../scryfall';
 
 const card = (name: string, over: Partial<Card> = {}): Card => ({
@@ -49,5 +49,26 @@ describe('legality', () => {
     expect(formatProblem(c, 'legacy')).toBe('banned');
     expect(formatProblem(c, 'other')).toBeUndefined();
     expect(formatProblem(undefined, 'modern')).toBeUndefined();
+  });
+
+  it('puts banned cards first among what keeps a deck out of a tournament, sideboard included', () => {
+    const main = [{ name: 'Bolt', quantity: 5, card: card('Bolt') }];
+    const side = [{ name: 'Breach', quantity: 1, card: card('Breach', { legalities: { modern: 'banned' } }) }];
+    const texts = tournamentProblems({ format: 'modern' }, main, side).map((c) => c.text);
+    expect(texts).toEqual(['Breach is banned in Modern', 'Main deck has 5 cards', '5 copies of Bolt across main and sideboard']);
+  });
+
+  it('leaves unfinished decks and decks without a format alone', () => {
+    const main = [{ name: 'Breach', quantity: 1, card: card('Breach', { legalities: { modern: 'banned' } }) }];
+    expect(tournamentProblems({ format: 'modern', status: 'building' }, main, [])).toEqual([]);
+    expect(tournamentProblems({ format: 'other' }, main, [])).toEqual([]);
+  });
+
+  it('dates the check by the oldest card, and not at all when a card is unknown', () => {
+    const a = { name: 'A', quantity: 1, card: card('A', { fetchedAt: 200 }) };
+    const b = { name: 'B', quantity: 1, card: card('B', { fetchedAt: 100 }) };
+    expect(legalityCheckedAt([a, b])).toBe(100);
+    expect(legalityCheckedAt([a, { name: 'C', quantity: 1 }])).toBeUndefined();
+    expect(legalityCheckedAt([])).toBeUndefined();
   });
 });

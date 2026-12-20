@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MatchResult } from '../../data/db';
-import { against, byOpponent, byStart, formatRecord, outcome, record, suggestOpponents, winRate } from '../matches';
+import { against, byOpponent, byStart, byVersion, dayOf, formatRecord, outcome, playedAt, record, suggestOpponents, winRate } from '../matches';
 
 let n = 0;
 const m = (opponent: string, won: number, lost: number, at = ++n): MatchResult => ({ id: `${opponent}${at}`, at, opponent, won, lost, note: '' });
@@ -50,5 +50,54 @@ describe('match records', () => {
     expect(suggestOpponents(['Living End', 'Burn'], played, '')).toEqual(['Living End', 'Burn', 'Tron']);
     expect(suggestOpponents(['Living End', 'Burn'], played, 'tr')).toEqual(['Tron']);
     expect(suggestOpponents(['Living End', 'Burn'], played, 'burn')).toEqual([]);
+    // Those met with other decks come last, and never twice.
+    expect(suggestOpponents(['Living End'], played, '', [m('BURN', 2, 0), m('Storm', 0, 2)])).toEqual(['Living End', 'burn', 'Tron', 'Storm']);
+  });
+});
+
+describe('matches per deck version', () => {
+  const change = [{ name: 'Island', board: 'main' as const, delta: 1 }];
+  const rev = (id: string, at: number, changes: typeof change = change) => ({ id, at, note: '', changes });
+
+  it('gives each match to the list in use when it was played', () => {
+    const history = [rev('made', 100, []), rev('first', 200), rev('second', 300)];
+    const all = [m('a', 2, 0, 150), m('b', 2, 0, 200), m('c', 0, 2, 299), m('d', 2, 0, 999)];
+    const got = byVersion(history, all);
+    expect([...got].map(([id, ms]) => [id, ms.map((x) => x.opponent)])).toEqual([
+      ['made', ['a']],
+      ['first', ['b', 'c']],
+      ['second', ['d']],
+    ]);
+  });
+
+  it('ignores entries that changed no cards, and matches from before the history', () => {
+    const got = byVersion([rev('made', 100, []), rev('note', 200, [])], [m('old', 2, 0, 50), m('a', 2, 0, 250)]);
+    expect([...got.keys()]).toEqual(['made']);
+    expect(got.get('made')!.map((x) => x.opponent)).toEqual(['a']);
+    expect(byVersion([], [m('a', 2, 0)]).size).toBe(0);
+  });
+});
+
+describe('the day a match was played', () => {
+  const now = new Date(2026, 2, 7, 18, 30).getTime();
+
+  it('keeps the exact moment when the day is not changed', () => {
+    expect(dayOf(now)).toBe('2026-03-07');
+    expect(playedAt('2026-03-07', now, [])).toBe(now);
+    expect(playedAt('', now, [])).toBe(now);
+  });
+
+  it('gives a match moved to today the present moment, not tonight', () => {
+    const before = new Date(2026, 2, 1, 12).getTime();
+    expect(playedAt('2026-03-07', before, [], now)).toBe(now);
+  });
+
+  it('puts a match from another day after everything else that day', () => {
+    const first = playedAt('2026-03-05', now, []);
+    expect(dayOf(first)).toBe('2026-03-05');
+    expect(first).toBeGreaterThan(new Date(2026, 2, 5, 23, 0).getTime());
+    const second = playedAt('2026-03-05', now, [{ at: first }, { at: now }]);
+    expect(second).toBeGreaterThan(first);
+    expect(dayOf(second)).toBe('2026-03-05');
   });
 });

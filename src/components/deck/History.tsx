@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import type { Deck, DeckRevision } from '../../data/db';
+import type { Deck, DeckRevision, MatchResult } from '../../data/db';
 import { useResolvedEntries } from '../../data/repo';
 import { adjust, diffDeck, withoutEmpty, type CardChange } from '../../lib/deckDiff';
 import type { Lists } from '../../lib/draft';
+import { byOpponent, byVersion, formatRecord, outcome, record, winRate } from '../../lib/matches';
 import { curveCounts, keyNumbers, type ResolvedEntry } from '../../lib/stats';
 import { Button, Panel, pct } from '../ui';
 import { ChangeList } from './ChangesBar';
@@ -54,6 +55,25 @@ export function Curve({ title, counts, max }: { title: string; counts: number[];
         ))}
       </div>
     </figure>
+  );
+}
+
+const tone = { win: 'bg-plus-bg text-plus', loss: 'bg-minus-bg text-minus', draw: 'bg-raised text-soft' };
+
+/** How the deck did from this change until the next one, overall and against each opponent. */
+function VersionRecord({ matches }: { matches: MatchResult[] }) {
+  const total = record(matches);
+  const rate = winRate(total);
+  return (
+    <p className="m-0 mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-soft">
+      <span className={`rounded-full px-2.5 py-0.5 font-semibold tabular-nums ${tone[outcome({ won: total.wins, lost: total.losses })]}`}>{formatRecord(total)}</span>
+      <span>{`with this version${rate === null ? '' : `, ${pct(rate)} won`}`}</span>
+      <span className="text-muted [overflow-wrap:anywhere]">
+        {byOpponent(matches)
+          .map((r) => `${r.opponent} ${formatRecord(r)}`)
+          .join(' · ')}
+      </span>
+    </p>
   );
 }
 
@@ -122,6 +142,7 @@ export function History({ deck }: { deck: Deck }) {
   const [all, setAll] = useState(false);
   const [comparing, setComparing] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<string | null>(null);
+  const played = useMemo(() => byVersion(deck.history ?? [], deck.matches ?? []), [deck.history, deck.matches]);
   const indexed = revisions.map((r, i) => ({ r, i })).reverse();
   const shown = all ? indexed : indexed.slice(0, SHOWN);
 
@@ -165,6 +186,7 @@ export function History({ deck }: { deck: Deck }) {
                     <ChangeList changes={r.changes} swaps={r.swaps ?? []} />
                   </div>
                 )}
+                {played.has(r.id) && <VersionRecord matches={played.get(r.id)!} />}
                 <div className="mt-2 flex flex-wrap items-center gap-1">
                   {r.changes.length > 0 && (
                     <Button variant="ghost" className="-ml-3 min-h-9 text-sm" onClick={() => loadDraft(r.id, r.changes.map((c) => ({ ...c, delta: -c.delta })))}>

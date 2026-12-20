@@ -1,11 +1,12 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
+import { Capacitor } from '@capacitor/core';
 import { addToCollection, ensureCards, setOwned, undoImport, useCollection, useDecks, useResolvedEntries } from '../data/repo';
-import { collectionRows, filterRows, sortRows, type CollectionFilter, type CollectionRow, type CollectionSort } from '../lib/collection';
+import { collectionCsv, collectionRows, filterRows, listed, sortRows, type CollectionFilter, type CollectionRow, type CollectionSort } from '../lib/collection';
 import { readCsv, type OwnedChange } from '../lib/importCollection';
 import { parseDeck, renameCard } from '../lib/parseDeck';
 import { sameCard, type Card } from '../lib/scryfall';
-import { money, totals, unitPrice } from '../lib/wishlist';
+import { money, totals, unitPrice, wishText } from '../lib/wishlist';
 import { useCardPreview, useTapPreview } from '../components/CardPreview';
 import { CardSearch } from '../components/CardSearch';
 import { CollectionImport, type ImportSource } from '../components/CollectionImport';
@@ -19,6 +20,7 @@ const FILTERS: [CollectionFilter, string][] = [
   ['all', 'All'],
   ['used', 'In a deck'],
   ['unused', 'Not in any deck'],
+  ['spare', 'Spare copies'],
   ['short', 'Not enough for all decks'],
 ];
 
@@ -26,6 +28,7 @@ const EMPTY: Record<CollectionFilter, string> = {
   all: 'No matches.',
   used: 'None of these cards are in a deck.',
   unused: 'Every one of these cards is in a deck.',
+  spare: 'Nothing left over: apart from any basic lands, your decks use every copy you own.',
   short: 'You own enough copies of these cards to have all your decks built at once.',
 };
 
@@ -42,7 +45,7 @@ function useCardsFor(rows: { key: string; name: string }[] | undefined) {
   return { cards, error };
 }
 
-const Row = memo(function Row({ item: { row, card, uses, needed, short } }: { item: CollectionRow }) {
+const Row = memo(function Row({ item: { row, card, uses, needed, short, spare }, showSpare }: { item: CollectionRow; showSpare: boolean }) {
   const preview = useCardPreview(card?.image);
   const tap = useTapPreview(card?.image);
   const price = unitPrice(card);
@@ -62,8 +65,9 @@ const Row = memo(function Row({ item: { row, card, uses, needed, short } }: { it
           )}
           {price && <span className="shrink-0 text-[12px] tabular-nums text-muted">{money(price)}</span>}
         </div>
-        {uses.length > 0 && (
+        {(uses.length > 0 || showSpare) && (
           <div className="flex flex-wrap gap-1.5 text-[12px]">
+            {showSpare && <span className="rounded-full bg-plus-bg px-2 py-0.5 text-plus">{`${spare} spare`}</span>}
             {uses.map((u) => (
               <Link key={u.deckId} to={`/decks/${u.deckId}`} className="max-w-full truncate rounded-full bg-raised px-2 py-0.5 text-soft no-underline hover:bg-line">
                 {`${u.quantity} in ${u.name}`}
@@ -112,9 +116,31 @@ export function CollectionPage() {
   const all = useMemo(() => collectionRows(rows ?? [], decks ?? [], cards), [rows, decks, cards]);
   const search = useDeferredValue(text);
   const shown = useMemo(() => sortRows(filterRows(all, filter, search), sort), [all, filter, search, sort]);
-  const count = (list: CollectionRow[]) => list.reduce((n, r) => n + r.row.quantity, 0);
-  const worth = (list: CollectionRow[]) => totals(list.map((r) => r.row), cards).map(money).join(' + ');
-  const summary = (list: CollectionRow[]) => [`${count(list)} card${count(list) === 1 ? '' : 's'}`, `${list.length} unique`, worth(list)].filter(Boolean).join(' · ');
+  const shownList = useMemo(() => listed(shown, filter), [shown, filter]);
+  const summary = (list: ReturnType<typeof listed>) => {
+    const count = list.reduce((n, r) => n + r.quantity, 0);
+    return [`${count} card${count === 1 ? '' : 's'}`, `${list.length} unique`, totals(list, cards).map(money).join(' + ')].filter(Boolean).join(' · ');
+  };
+
+  const [copied, setCopied] = useState(false);
+  const copyList = async () => {
+    const list = wishText(shownList);
+    try {
+      await navigator.clipboard.writeText(list);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      prompt('Copy the list:', list);
+    }
+  };
+  const saveList = () => {
+    const url = URL.createObjectURL(new Blob([collectionCsv(shownList)], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filter === 'spare' ? 'spare-cards.csv' : 'collection.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const review = (next: ImportSource) => {
     setMessage(undefined);
@@ -189,7 +215,7 @@ export function CollectionPage() {
     <div className="flex flex-col gap-4">
       <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
         <h1 className="m-0 font-display text-[clamp(44px,7vw,88px)] font-extrabold leading-[0.95] tracking-tight">Collection</h1>
-        {rows && <span className="text-muted">{summary(all)}</span>}
+        {rows && <span className="text-muted">{summary(listed(all, 'all'))}</span>}
       </div>
 
       <div className="flex flex-wrap items-start gap-4">
@@ -271,10 +297,27 @@ export function CollectionPage() {
             <p className="m-0 text-soft">{rows.length ? (search.trim() ? EMPTY.all : EMPTY[filter]) : 'Nothing here yet. Cards you add show up here, and decks mark what you still need.'}</p>
           ) : (
             <>
-              {shown.length < all.length && <p className="m-0 mb-1 text-[13px] text-muted">{summary(shown)}</p>}
+              <div className="mb-1 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                {(shown.length < all.length || filter === 'spare') && (
+                  <p className="m-0 text-[13px] text-muted">
+                    {filter === 'spare' ? `${summary(shownList)} left over with all your decks built` : summary(shownList)}
+                  </p>
+                )}
+                <div className="ml-auto flex flex-wrap gap-1.5">
+                  <button type="button" className={chip(false)} onClick={copyList}>
+                    <span role="status">{copied ? 'List copied' : 'Copy list'}</span>
+                  </button>
+                  {/* The phone app can't download files; copying works there. */}
+                  {!Capacitor.isNativePlatform() && (
+                    <button type="button" className={chip(false)} onClick={saveList}>
+                      Save as CSV
+                    </button>
+                  )}
+                </div>
+              </div>
               <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-x-6 p-0">
                 {shown.map((r) => (
-                  <Row key={r.row.key} item={r} />
+                  <Row key={r.row.key} item={r} showSpare={filter === 'spare'} />
                 ))}
               </ul>
               <p className="m-0 mt-3 text-[12px] text-muted">

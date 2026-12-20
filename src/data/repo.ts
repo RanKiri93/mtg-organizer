@@ -2,15 +2,18 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useMemo, useState } from 'react';
 import { db, type Deck, type DeckChat, type DeckRevision, type MatchResult, type OwnedCard, type WishItem } from './db';
 import { diffDeck, withoutEmpty } from '../lib/deckDiff';
+import { editTimes } from '../lib/mergeDeck';
 import { CARD_VERSION, cardKey, sameCardKey, fetchCardsByName, type Card } from '../lib/scryfall';
 import type { DeckEntry } from '../lib/parseDeck';
 import { OwnedMap } from '../lib/owned';
 import type { ResolvedEntry } from '../lib/stats';
+import { moveToTrash, stillKept } from './trash';
 import { pushDeck, pushDeckDeleted, pushOwned, pushWish } from './sync';
 import { planImport, planUndo, type ImportMode, type OwnedChange } from '../lib/importCollection';
-import { mergeWish, type WishLine } from '../lib/wishlist';
+import { mergeWish, unmergeWish, type WishLine } from '../lib/wishlist';
 
-const CARD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CARD_TTL_MS = 7 * DAY_MS;
 
 // --- Decks -----------------------------------------------------------------
 
@@ -42,19 +45,36 @@ export async function createDeck(input: NewDeck): Promise<string> {
 export async function copyDeck(id: string, name: string): Promise<string> {
   const deck = await db.decks.get(id);
   if (!deck) throw new Error('Deck not found');
-  const { id: _id, createdAt: _c, updatedAt: _u, matches: _m, history: _h, ...rest } = deck;
+  const { id: _id, createdAt: _c, updatedAt: _u, matches: _m, history: _h, edited: _e, ...rest } = deck;
   const note = `Copied from ${deck.name}`;
   return createDeck({ ...rest, name, copyOf: deck.copyOf ?? deck.id, history: [{ id: crypto.randomUUID(), at: Date.now(), note, changes: [] }] });
 }
 
-export async function updateDeck(id: string, changes: Partial<Omit<Deck, 'id' | 'createdAt'>>) {
-  await db.decks.update(id, { ...changes, updatedAt: Date.now() });
-  await pushStoredDeck(id);
+type DeckChanges = Partial<Omit<Deck, 'id' | 'createdAt' | 'updatedAt' | 'edited'>>;
+
+/**
+ * Every change to a stored deck goes through here: it reads and writes in one
+ * step, and notes when each thing changed so sync can merge it with changes
+ * made on another device. Returns false when there's no such deck.
+ */
+async function changeDeck(id: string, change: (deck: Deck) => DeckChanges): Promise<boolean> {
+  const saved = await db.transaction('rw', db.decks, async () => {
+    const deck = await db.decks.get(id);
+    if (!deck) return undefined;
+    const now = Date.now();
+    const next: Deck = { ...deck, ...change(deck) };
+    for (const k of Object.keys(next) as (keyof Deck)[]) if (next[k] === undefined) delete next[k];
+    next.edited = editTimes(deck, next, now);
+    next.updatedAt = Math.max(now, deck.updatedAt + 1);
+    await db.decks.put(next);
+    return next;
+  });
+  if (saved) pushDeck(saved);
+  return !!saved;
 }
 
-async function pushStoredDeck(id: string) {
-  const deck = await db.decks.get(id);
-  if (deck) pushDeck(deck);
+export async function updateDeck(id: string, changes: DeckChanges) {
+  await changeDeck(id, () => changes);
 }
 
 /**
@@ -68,32 +88,24 @@ export async function saveDeckList(
   extra: Partial<Deck> = {},
   meta: Pick<DeckRevision, 'swaps' | 'stats'> = {},
 ): Promise<boolean> {
-  const changed = await db.transaction('rw', db.decks, async () => {
-    const deck = await db.decks.get(id);
-    if (!deck) throw new Error('Deck not found');
+  let changed = false;
+  const found = await changeDeck(id, (deck) => {
     const next = { main: withoutEmpty(lists.main), side: withoutEmpty(lists.side) };
     const changes = diffDeck(deck, next);
-    const revision: DeckRevision = { id: crypto.randomUUID(), at: Date.now(), note: note.trim(), changes, ...meta };
-    await db.decks.update(id, {
-      ...extra,
-      ...next,
-      ...(changes.length ? { history: [...(deck.history ?? []), revision] } : {}),
-      updatedAt: Date.now(),
-    });
-    return changes.length > 0;
+    changed = changes.length > 0;
+    if (!changed) return { ...extra, ...next };
+    const history = deck.history ?? [];
+    // After everything already in the history, even changes from a device whose clock runs ahead.
+    const at = Math.max(Date.now(), ...history.map((r) => r.at + 1));
+    const revision: DeckRevision = { id: crypto.randomUUID(), at, note: note.trim(), changes, ...meta };
+    return { ...extra, ...next, history: [...history, revision] };
   });
-  await pushStoredDeck(id);
+  if (!found) throw new Error('Deck not found');
   return changed;
 }
 
-/** Reads and writes in one step, so two results saved together are both kept. */
 async function changeMatches(deckId: string, change: (matches: MatchResult[]) => MatchResult[]) {
-  await db.transaction('rw', db.decks, async () => {
-    const deck = await db.decks.get(deckId);
-    if (!deck) throw new Error('Deck not found');
-    await db.decks.update(deckId, { matches: change(deck.matches ?? []), updatedAt: Date.now() });
-  });
-  await pushStoredDeck(deckId);
+  if (!(await changeDeck(deckId, (deck) => ({ matches: change(deck.matches ?? []) })))) throw new Error('Deck not found');
 }
 
 /** Adds a match result, or replaces the one with the same id. */
@@ -102,11 +114,33 @@ export const saveMatch = (deckId: string, match: MatchResult) =>
 
 export const deleteMatch = (deckId: string, matchId: string) => changeMatches(deckId, (ms) => ms.filter((m) => m.id !== matchId));
 
+/** Deletes a deck, keeping it in Recently deleted on this device for a while. */
 export async function deleteDeck(id: string) {
-  await db.decks.delete(id);
-  await db.chats.delete(id);
-  pushDeckDeleted(id, Date.now());
+  const now = Math.max(Date.now(), ((await db.decks.get(id))?.updatedAt ?? 0) + 1);
+  await moveToTrash(id, now);
+  pushDeckDeleted(id, now);
 }
+
+/** Brings a deleted deck back, with its chat, as it was when deleted. */
+export async function restoreDeck(id: string) {
+  const deck = await db.transaction('rw', db.decks, db.chats, db.trash, async () => {
+    const item = await db.trash.get(id);
+    if (!item) throw new Error('Deck not in Recently deleted');
+    // Newer than the deletion, so sync brings it back on other devices too.
+    const deck = { ...item.deck, updatedAt: Math.max(Date.now(), item.deletedAt + 1) };
+    await db.decks.put(deck);
+    if (item.chat && !(await db.chats.get(id))) await db.chats.put(item.chat);
+    await db.trash.delete(id);
+    return deck;
+  });
+  pushDeck(deck);
+}
+
+export const forgetDeletedDeck = (id: string) => db.trash.delete(id);
+
+/** Recently deleted decks, newest first. */
+export const useDeletedDecks = () =>
+  useLiveQuery(async () => (await db.trash.orderBy('deletedAt').reverse().toArray()).filter((t) => stillKept(t.deletedAt)));
 
 export const useDecks = () => useLiveQuery(() => db.decks.orderBy('updatedAt').reverse().toArray());
 
@@ -125,10 +159,10 @@ export const useDeck = (id: string | undefined) =>
  * as they are and refreshed on a later call. It throws only if a card has no
  * cached copy at all.
  */
-export async function ensureCards(names: string[], onProgress?: (done: number, total: number) => void): Promise<string[]> {
+export async function ensureCards(names: string[], onProgress?: (done: number, total: number) => void, maxAge = CARD_TTL_MS): Promise<string[]> {
   const keys = [...new Set(names.map(cardKey))];
   const cached = await db.cards.bulkGet(keys);
-  const stale = keys.filter((_, i) => !cached[i] || cached[i]!.v !== CARD_VERSION || Date.now() - cached[i]!.fetchedAt > CARD_TTL_MS);
+  const stale = keys.filter((_, i) => !cached[i] || cached[i]!.v !== CARD_VERSION || Date.now() - cached[i]!.fetchedAt > maxAge);
   if (!stale.length) return [];
   const uncached = keys.filter((_, i) => !cached[i]);
 
@@ -162,8 +196,8 @@ export async function cacheCards(cards: Card[]) {
   if (cards.length) await db.cards.bulkPut(cards);
 }
 
-/** Resolve deck entries against the card cache, fetching what's missing. */
-export function useResolvedEntries(entries: DeckEntry[] | undefined) {
+/** Keeps the entries' cards in the cache, fetching what's missing or older than `maxAge`. */
+function useEnsureCards(entries: DeckEntry[] | undefined, maxAge = CARD_TTL_MS) {
   const names = useMemo(() => entries?.map((e) => e.name) ?? [], [entries]);
   const [missing, setMissing] = useState<string[]>([]);
   const [error, setError] = useState<string>();
@@ -174,7 +208,7 @@ export function useResolvedEntries(entries: DeckEntry[] | undefined) {
   useEffect(() => {
     if (!names.length) return;
     let cancelled = false;
-    ensureCards(names)
+    ensureCards(names, undefined, maxAge)
       .then((m) => {
         if (cancelled) return;
         setMissing(m);
@@ -184,7 +218,7 @@ export function useResolvedEntries(entries: DeckEntry[] | undefined) {
     return () => {
       cancelled = true;
     };
-  }, [names, attempt]);
+  }, [names, maxAge, attempt]);
 
   useEffect(() => {
     if (!error) return;
@@ -193,14 +227,34 @@ export function useResolvedEntries(entries: DeckEntry[] | undefined) {
     return () => window.removeEventListener('online', retry);
   }, [error]);
 
+  return { missing, error };
+}
+
+/** Like useResolvedEntries, but never asks Scryfall: for pages that fetch the cards of many decks in one go. */
+export function useCachedEntries(entries: DeckEntry[] | undefined): ResolvedEntry[] | undefined {
+  const names = useMemo(() => entries?.map((e) => e.name) ?? [], [entries]);
   const cards = useLiveQuery(() => db.cards.bulkGet(names.map(cardKey)), [names]);
-  const resolved = useMemo<ResolvedEntry[] | undefined>(() => {
+  return useMemo<ResolvedEntry[] | undefined>(() => {
     // The live query can briefly still hold the previous names' result: only pair cards that match.
     if (!entries || !cards || cards.length !== names.length) return undefined;
     if (cards.some((c, i) => c && c.key !== cardKey(names[i]))) return undefined;
     return entries.map((e, i) => ({ ...e, card: cards[i] ?? undefined }));
   }, [entries, cards, names]);
-  return { entries: resolved, missing, error };
+}
+
+/** Resolve deck entries against the card cache, fetching what's missing. */
+export function useResolvedEntries(entries: DeckEntry[] | undefined) {
+  const { missing, error } = useEnsureCards(entries);
+  return { entries: useCachedEntries(entries), missing, error };
+}
+
+/**
+ * Fetches the cards of these decks together, refreshing any older than a day:
+ * bans and rotations reach the app only with fresh card data.
+ */
+export function useFreshDeckCards(decks: Pick<Deck, 'main' | 'side'>[] | undefined) {
+  const entries = useMemo(() => decks?.flatMap((d) => [...d.main, ...d.side]), [decks]);
+  return useEnsureCards(entries, DAY_MS);
 }
 
 export const useCard = (name: string | undefined) =>
@@ -320,6 +374,25 @@ export async function addToWishlist(deckId: string | null, lines: WishLine[]) {
   pushWish(rows);
 }
 
+/** Undoes addToWishlist for a deck. Copies wanted for other reasons stay. */
+export async function removeFromWishlist(deckId: string, lines: Pick<WishLine, 'name' | 'quantity'>[]) {
+  const now = Date.now();
+  const rows = await db.transaction('rw', db.wishlist, async () => {
+    const find = rowFinder(await db.wishlist.toArray());
+    const out: WishItem[] = [];
+    for (const l of lines) {
+      const hit = find(l.name);
+      if (!hit) continue;
+      const row = unmergeWish(hit, deckId, l.quantity, now);
+      if (row.quantity === 0) await db.wishlist.delete(row.key);
+      else await db.wishlist.put(row);
+      out.push(row);
+    }
+    return out;
+  });
+  pushWish(rows);
+}
+
 /** Changes how many copies are wanted; 0 removes the entry. */
 export async function setWishQuantity(key: string, quantity: number) {
   const row = await db.wishlist.get(key);
@@ -328,12 +401,4 @@ export async function setWishQuantity(key: string, quantity: number) {
   if (next.quantity === 0) await db.wishlist.delete(key);
   else await db.wishlist.put(next);
   pushWish([next]);
-}
-
-/** Bought: the copies go into the collection and the entry leaves the list. */
-export async function gotWish(key: string) {
-  const row = await db.wishlist.get(key);
-  if (!row) return;
-  await addToCollection([{ name: row.name, quantity: row.quantity }]);
-  await setWishQuantity(key, 0);
 }

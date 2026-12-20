@@ -75,4 +75,14 @@ describe('ensureCards when Scryfall cannot be reached', () => {
     expect(card?.priceUsd).toBe(2.5);
     expect(card?.legalities.modern).toBe('banned');
   });
+
+  it('refreshes sooner when asked for recent cards, so a new ban shows up', async () => {
+    await db.cards.put(cached('Lightning Bolt', Date.now() - WEEK / 3));
+    const fetched = vi.fn(async () => new Response(JSON.stringify({ data: [scryfallCard('Lightning Bolt')], not_found: [] })));
+    vi.stubGlobal('fetch', fetched);
+    await ensureCards(['Lightning Bolt']);
+    expect(fetched).not.toHaveBeenCalled();
+    await ensureCards(['Lightning Bolt'], undefined, WEEK / 7);
+    expect((await db.cards.get('lightning bolt'))?.legalities.modern).toBe('banned');
+  });
 });

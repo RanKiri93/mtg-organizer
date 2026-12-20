@@ -2,7 +2,7 @@
 // functions in ./repo, never to Dexie directly, so this can later be swapped
 // for an online service.
 import Dexie, { type EntityTable } from 'dexie';
-import type { Card } from '../lib/scryfall';
+import type { Card, CheapestPrint } from '../lib/scryfall';
 import type { DeckEntry } from '../lib/parseDeck';
 import type { CardChange } from '../lib/deckDiff';
 import type { SwapPair } from '../lib/draft';
@@ -87,6 +87,11 @@ export interface Deck {
   history?: DeckRevision[];
   /** Logged match results, in no particular order. Missing until the first one. */
   matches?: MatchResult[];
+  /**
+   * When each field, match ("match:id") and sideboard plan ("guide:id") was last changed or removed, so
+   * edits made on two devices can be merged (see lib/mergeDeck). Missing entries haven't changed since creation.
+   */
+  edited?: Record<string, number>;
   createdAt: number;
   updatedAt: number;
 }
@@ -132,6 +137,15 @@ export interface DeckChat {
   updatedAt: number;
 }
 
+/** A deleted deck, kept on this device for a while so it can be restored. Never synced. */
+export interface DeletedDeck {
+  id: string;
+  deck: Deck;
+  /** Its chat with Claude, if it had one. */
+  chat?: DeckChat;
+  deletedAt: number;
+}
+
 class OrganizerDB extends Dexie {
   decks!: EntityTable<Deck, 'id'>;
   /** Scryfall card cache, keyed by lower-cased name (also by the name a deck used, for DFCs). */
@@ -139,6 +153,11 @@ class OrganizerDB extends Dexie {
   collection!: EntityTable<OwnedCard, 'key'>;
   chats!: EntityTable<DeckChat, 'deckId'>;
   wishlist!: EntityTable<WishItem, 'key'>;
+  trash!: EntityTable<DeletedDeck, 'id'>;
+  /** Cheapest printing of wish list cards, cached like `cards`. */
+  prints!: EntityTable<CheapestPrint, 'oracleId'>;
+  /** Tokens and emblems that cards make, cached like `cards` but by Scryfall id: many tokens share a name. */
+  tokens!: EntityTable<Card, 'id'>;
 
   constructor() {
     super('mtg-organizer');
@@ -149,6 +168,9 @@ class OrganizerDB extends Dexie {
     });
     this.version(2).stores({ chats: 'deckId' });
     this.version(3).stores({ wishlist: 'key' });
+    this.version(4).stores({ trash: 'id, deletedAt' });
+    this.version(5).stores({ prints: 'oracleId' });
+    this.version(6).stores({ tokens: 'id' });
   }
 }
 

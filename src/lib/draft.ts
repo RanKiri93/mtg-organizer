@@ -1,6 +1,6 @@
 // Draft editing of a deck's card lists: every edit is one undoable step.
 import type { DeckEntry } from './parseDeck';
-import { adjust, type Board, type CardChange } from './deckDiff';
+import { adjust, diffDeck, withoutEmpty, type Board, type CardChange } from './deckDiff';
 import { findCard, sameCardKey } from './scryfall';
 
 export interface Lists {
@@ -25,6 +25,8 @@ interface Snapshot {
 }
 
 export interface DraftState extends Snapshot {
+  /** The saved lists these edits were made to. */
+  base: Lists;
   past: Snapshot[];
   future: Snapshot[];
 }
@@ -37,13 +39,13 @@ export type DraftAction =
   | { type: 'undo' }
   | { type: 'redo' };
 
-export const startDraft = (lists: Lists): DraftState => ({ lists, swaps: [], past: [], future: [] });
+export const startDraft = (lists: Lists): DraftState => ({ base: lists, lists, swaps: [], past: [], future: [] });
 
 const bump = (lists: Lists, name: string, board: Board, delta: number): Lists => ({ ...lists, [board]: adjust(lists[board], name, delta) });
 const qty = (lists: Lists, ref: CardRef) => findCard(lists[ref.board], ref.name)?.quantity ?? 0;
 
 function step(state: DraftState, next: Snapshot): DraftState {
-  return { ...next, past: [...state.past, { lists: state.lists, swaps: state.swaps }], future: [] };
+  return { base: state.base, ...next, past: [...state.past, { lists: state.lists, swaps: state.swaps }], future: [] };
 }
 
 export function draftReducer(state: DraftState, action: DraftAction): DraftState {
@@ -69,14 +71,29 @@ export function draftReducer(state: DraftState, action: DraftAction): DraftState
     case 'undo': {
       const prev = state.past.at(-1);
       if (!prev) return state;
-      return { ...prev, past: state.past.slice(0, -1), future: [{ lists, swaps }, ...state.future] };
+      return { base: state.base, ...prev, past: state.past.slice(0, -1), future: [{ lists, swaps }, ...state.future] };
     }
     case 'redo': {
       const [next, ...rest] = state.future;
       if (!next) return state;
-      return { ...next, past: [...state.past, { lists, swaps }], future: rest };
+      return { base: state.base, ...next, past: [...state.past, { lists, swaps }], future: rest };
     }
   }
+}
+
+const clean = (lists: Lists): Lists => ({ main: withoutEmpty(lists.main), side: withoutEmpty(lists.side) });
+
+/**
+ * The draft after the deck it edits was saved with other lists, by sync from
+ * another device or in another tab: the same edits, made to the new lists, so
+ * saving them doesn't undo what came in. Null once the deck already holds them.
+ */
+export function rebaseDraft(draft: DraftState, saved: Lists): DraftState | null {
+  if (!diffDeck(draft.base, saved).length) return draft;
+  const lists = clean(draft.lists);
+  if (!diffDeck(saved, lists).length) return null;
+  const next = draftReducer(startDraft(saved), { type: 'apply', changes: diffDeck(draft.base, lists) });
+  return diffDeck(saved, clean(next.lists)).length ? { ...next, swaps: draft.swaps } : null;
 }
 
 export interface PairedChange {

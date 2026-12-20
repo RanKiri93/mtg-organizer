@@ -1,8 +1,13 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { useDeck, useResolvedEntries } from '../data/repo';
+import type { Deck } from '../data/db';
+import { useCachedEntries, useDeck, useFreshDeckCards } from '../data/repo';
+import { legalityCheckedAt, tournamentProblems } from '../lib/legality';
 import { loadPlayerDetails, savePlayerDetails, sheetDate, type PlayerDetails } from '../lib/registration';
 import { isLand, type ResolvedEntry } from '../lib/stats';
+
+/** Older card data than this can miss a ban, so the answer comes with a caution. */
+const RECENT_MS = 2 * 24 * 60 * 60 * 1000;
 
 const sum = (es: { quantity: number }[]) => es.reduce((n, e) => n + e.quantity, 0);
 
@@ -39,12 +44,41 @@ function Field({ label, value, onChange, placeholder }: { label: string; value: 
   );
 }
 
+/** On screen only: whether the deck can be handed in as it is, and how recent that answer is. */
+function LegalityNote({ deck, main, side }: { deck: Deck; main: ResolvedEntry[]; side: ResolvedEntry[] }) {
+  if (deck.status === 'building' || deck.format === 'other') return null;
+  const issues = tournamentProblems(deck, main, side);
+  const unknown = [...main, ...side].filter((e) => !e.card).map((e) => e.name);
+  const checkedAt = legalityCheckedAt([...main, ...side]);
+  const old = checkedAt !== undefined && Date.now() - checkedAt > RECENT_MS;
+  const format = deck.format[0].toUpperCase() + deck.format.slice(1);
+  return (
+    <div role="status" className={`mx-auto mb-4 max-w-[800px] rounded-xl px-4 py-3 text-sm print:hidden ${issues.length ? 'bg-minus-bg text-minus' : unknown.length || old ? 'bg-warn-bg text-warn' : 'bg-plus-bg text-plus'}`}>
+      {issues.length > 0 ? (
+        <>
+          <p className="m-0 font-semibold">This deck isn't legal as it stands:</p>
+          <ul className="m-0 mt-1 pl-5">
+            {issues.map((c) => (
+              <li key={c.text}>{c.detail && c.detail !== 'format' ? `${c.text} (${c.detail})` : c.text}</li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        !unknown.length && <p className="m-0 font-semibold">{old ? `Legal in ${format} when last looked up` : `Legal in ${format}`}</p>
+      )}
+      {unknown.length > 0 && <p className="m-0">{`Couldn't check: ${unknown.join(', ')}`}</p>}
+      {checkedAt !== undefined && <p className="m-0 mt-1 opacity-80">{`Card legality last looked up ${sheetDate(new Date(checkedAt))}.${old ? ' Connect to the internet to catch any newer bans.' : ''}`}</p>}
+    </div>
+  );
+}
+
 /** A tournament-style registration sheet, laid out for printing on white paper. */
 export function RegistrationSheet() {
   const { id } = useParams();
   const deck = useDeck(id);
-  const main = useResolvedEntries(deck?.main ?? undefined).entries;
-  const side = useResolvedEntries(deck?.side ?? undefined).entries;
+  useFreshDeckCards(useMemo(() => (deck ? [deck] : undefined), [deck]));
+  const main = useCachedEntries(deck?.main);
+  const side = useCachedEntries(deck?.side);
   const [player, setPlayer] = useState(loadPlayerDetails);
   const [date, setDate] = useState(() => sheetDate());
   const edit = (field: keyof PlayerDetails) => (value: string) => {
@@ -68,6 +102,7 @@ export function RegistrationSheet() {
         </button>
         <span className="text-sm text-muted">Fill in the lines before printing. Your name, player ID and event are remembered on this device.</span>
       </div>
+      <LegalityNote deck={deck} main={main} side={side} />
       <article className="mx-auto max-w-[800px] rounded-xl bg-white p-8 font-sans text-black print:max-w-none print:rounded-none print:p-0">
         <header className="mb-6 grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-x-8 gap-y-3 text-sm">
           <Field label="Name" value={player.name} onChange={edit('name')} placeholder="Your name" />
