@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { isCreature, stats, type CardDb, type GCard } from '../../lib/game/engine';
-import { useCardPreview } from '../CardPreview';
+import { useCardPreview, useTapPreview } from '../CardPreview';
 
 export function GameCard({ card, db, size = 'md', selected, onClick, faceDown }: { card: GCard; db: CardDb; size?: 'sm' | 'md' | 'lg'; selected?: boolean; onClick?: () => void; faceDown?: boolean }) {
   const info = db.get(card.name);
-  const preview = useCardPreview(faceDown ? undefined : info?.image);
+  const preview = useCardPreview(faceDown ? undefined : info?.image, info?.backImage);
   const width = size === 'lg' ? 'w-[92px] sm:w-[112px]' : size === 'md' ? 'w-[64px] sm:w-[84px]' : 'w-[46px] sm:w-[56px]';
   const creature = isCreature(card, db);
   const s = creature ? stats(card, db) : null;
@@ -64,6 +64,7 @@ export interface SheetAction {
 /** Bottom sheet for the selected card: big image and what you can do with it. */
 export function CardSheet({ card, db, actions, onClose }: { card: GCard | null; db: CardDb; actions: SheetAction[]; onClose: () => void }) {
   const info = card && db.get(card.name);
+  const tap = useTapPreview(info?.image, info?.backImage);
   return (
     <AnimatePresence>
       {card && (
@@ -77,7 +78,7 @@ export function CardSheet({ card, db, actions, onClose }: { card: GCard | null; 
           transition={{ duration: 0.18 }}
           className="fixed inset-x-3 bottom-3 z-40 mx-auto flex max-w-[520px] gap-4 rounded-[var(--radius-panel)] border border-line bg-panel/95 p-4 shadow-2xl backdrop-blur-md"
         >
-          {info?.image && !card.token ? <img src={info.image} alt="" className="w-28 shrink-0 self-start rounded-[7%] sm:w-36" /> : null}
+          {info?.image && !card.token ? <img src={info.image} alt="" onClick={tap} className="w-28 shrink-0 self-start rounded-[7%] sm:w-36" /> : null}
           <div className="flex min-w-0 flex-1 flex-col gap-2">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">

@@ -67,7 +67,7 @@ describe('games in a match', () => {
     expect(nextStart(m)).toBe('play');
     m = endGame(startGame(m, 'play'), 'won');
     expect(isDecided(m)).toBe(true);
-    expect(toResult(m, ' close one ')).toEqual({ id: m.id, at: T, opponent: 'Living End', won: 2, lost: 1, note: 'close one', start: 'play' });
+    expect(toResult(m, ' close one ')).toEqual({ id: m.id, at: T, opponent: 'Living End', won: 2, lost: 1, note: 'close one', start: 'play', gameOne: 'won' });
   });
 
   it('counts a drawn game for nobody', () => {
@@ -75,7 +75,9 @@ describe('games in a match', () => {
     expect(score(m)).toEqual({ won: 0, lost: 0 });
     expect(isDecided(m)).toBe(false);
     expect(nextStart(m)).toBe('play');
-    expect(isDecided(endGame(startGame(m), 'lost'))).toBe(true);
+    const over = endGame(startGame(m), 'lost');
+    expect(isDecided(over)).toBe(true);
+    expect(toResult(over, '')).toMatchObject({ won: 0, lost: 1, gameOne: 'drawn' });
   });
 
   it('goes back into a game ended by mistake, life totals and all', () => {

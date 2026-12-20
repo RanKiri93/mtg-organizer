@@ -3,7 +3,7 @@
 // left over, and its price. Also the text of a list to paste or save elsewhere.
 import type { Deck, OwnedCard } from '../data/db';
 import { OwnedMap } from './owned';
-import { sameCardKey, type Card } from './scryfall';
+import { plainName, sameCardKey, type Card } from './scryfall';
 import { isBasicLand, unitPrice } from './wishlist';
 
 export interface DeckUse {
@@ -66,8 +66,8 @@ const FILTERS: Record<CollectionFilter, (r: CollectionRow) => boolean> = {
 };
 
 export const filterRows = (rows: CollectionRow[], filter: CollectionFilter, text = '') => {
-  const t = text.trim().toLowerCase();
-  return rows.filter((r) => FILTERS[filter](r) && r.row.key.includes(t));
+  const t = text.trim() && plainName(text);
+  return rows.filter((r) => FILTERS[filter](r) && plainName(r.row.name).includes(t));
 };
 
 /** By name, or dearest copy first with unpriced cards last (dollar prices before euro-only ones, which can't be compared). */

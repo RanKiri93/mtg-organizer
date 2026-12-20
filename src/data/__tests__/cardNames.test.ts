@@ -31,4 +31,10 @@ describe('storing two-part cards', () => {
     expect(short(rows)).toEqual([[FULL, 3]]);
     expect(rows[0].decks).toEqual([{ deckId: 'a', quantity: 1 }, { deckId: 'b', quantity: 2 }]);
   });
+
+  it('keeps one owned row with or without the accents, under the name and key it already had', async () => {
+    await addToCollection([{ name: 'Lórien Revealed', quantity: 1 }]);
+    await addToCollection([{ name: 'Lorien Revealed', quantity: 3 }]);
+    expect(await db.collection.toArray()).toMatchObject([{ key: 'lórien revealed', name: 'Lórien Revealed', quantity: 4 }]);
+  });
 });

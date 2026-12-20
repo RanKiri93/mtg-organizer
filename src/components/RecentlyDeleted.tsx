@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from 'react-router';
 import type { DeletedDeck } from '../data/db';
 import { forgetDeletedDeck, restoreDeck, useDeletedDecks } from '../data/repo';
 import { storeDraft } from '../lib/draftStore';
+import { forgetForms } from '../lib/formStore';
 import { storeGame } from '../lib/game/keptGame';
 import { TRASH_DAYS } from '../data/trash';
 import { Button } from './ui';
@@ -64,6 +65,7 @@ export function RecentlyDeleted() {
     if (!confirm(`Delete “${t.deck.name}” for good? It can't be restored after this.`)) return;
     storeDraft(t.id, undefined);
     storeGame(t.id, undefined);
+    forgetForms(t.id);
     void forgetDeletedDeck(t.id);
   };
   return (

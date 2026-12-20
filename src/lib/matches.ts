@@ -57,6 +57,38 @@ export function byStart(matches: Pick<MatchResult, 'won' | 'lost' | 'start'>[]):
   return { play: record(play), draw: record(draw), recorded: play.length + draw.length };
 }
 
+/** How game one went: as recorded, or from the score when one player won every game. */
+export function gameOneOf(m: Pick<MatchResult, 'won' | 'lost' | 'gameOne'>): MatchResult['gameOne'] {
+  if (m.gameOne === 'drawn' || (m.gameOne && m[m.gameOne] > 0)) return m.gameOne;
+  return m.won && !m.lost ? 'won' : m.lost && !m.won ? 'lost' : undefined;
+}
+
+export interface GameSplit {
+  gameOne: MatchRecord;
+  sideboarded: MatchRecord;
+  /** Matches left out of both because nothing says who won game one. */
+  unknown: number;
+}
+
+/**
+ * Games (not matches) won and lost before and after sideboarding, or null when
+ * no match is known to have had a game after sideboarding.
+ */
+export function byGame(matches: Pick<MatchResult, 'won' | 'lost' | 'gameOne'>[]): GameSplit | null {
+  const split: GameSplit = { gameOne: { wins: 0, losses: 0, draws: 0 }, sideboarded: { wins: 0, losses: 0, draws: 0 }, unknown: 0 };
+  for (const m of matches) {
+    const first = gameOneOf(m);
+    if (!first) {
+      split.unknown++;
+      continue;
+    }
+    split.gameOne[first === 'won' ? 'wins' : first === 'lost' ? 'losses' : 'draws']++;
+    split.sideboarded.wins += m.won - (first === 'won' ? 1 : 0);
+    split.sideboarded.losses += m.lost - (first === 'lost' ? 1 : 0);
+  }
+  return split.sideboarded.wins + split.sideboarded.losses ? split : null;
+}
+
 export const newestFirst = (matches: MatchResult[]) => [...matches].sort((a, b) => b.at - a.at);
 
 export const against = (matches: MatchResult[], opponent: string) => matches.filter((m) => opponentKey(m.opponent) === opponentKey(opponent));

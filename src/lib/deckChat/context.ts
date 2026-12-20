@@ -9,7 +9,7 @@ import { landAdvice, landCount } from '../landCount';
 import { manaBase } from '../manaBase';
 import { COLORS, colorPips, isLand, keyNumbers, manaCurve, primaryType, type ResolvedEntry } from '../stats';
 import type { Card } from '../scryfall';
-import { byOpponent, byStart, formatRecord, record } from '../matches';
+import { against, byGame, byOpponent, byStart, formatRecord, record } from '../matches';
 import { SLOT_NAMES, deckCost, fillSlots } from '../buildPlan';
 
 export type DeckMeta = Pick<Deck, 'name' | 'format' | 'archetype' | 'description' | 'gamePlan' | 'mulligan' | 'sideboardGuides' | 'matches' | 'status' | 'brief'>;
@@ -62,6 +62,15 @@ export function notesText(meta: DeckMeta): string {
     out.push(`Match record (wins–losses, then draws if any): ${formatRecord(record(meta.matches))} overall; ${byOpponent(meta.matches).map((r) => `${formatRecord(r)} vs ${r.opponent}`).join(', ')}.`);
   const starts = meta.matches && byStart(meta.matches);
   if (starts) out.push(`By who started game one (${starts.recorded} matches say): ${formatRecord(starts.play)} on the play, ${formatRecord(starts.draw)} on the draw.`);
+  const games = meta.matches && byGame(meta.matches);
+  if (games) {
+    const line = (g: typeof games) => `${formatRecord(g.gameOne)} in game one, ${formatRecord(g.sideboarded)} after sideboarding`;
+    const each = byOpponent(meta.matches!).flatMap((r) => {
+      const g = byGame(against(meta.matches!, r.opponent));
+      return g ? [`vs ${r.opponent} ${line(g)}`] : [];
+    });
+    out.push(`Single games won–lost: ${line(games)}${games.unknown ? ` (${games.unknown} matches left out, not saying who won game one)` : ''}. ${each.join('; ')}.`);
+  }
   return out.join('\n');
 }
 

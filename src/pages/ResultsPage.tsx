@@ -6,6 +6,7 @@ import type { Format } from '../data/db';
 import { useDecks } from '../data/repo';
 import { byStart, formatRecord, outcome, record, winRate, type MatchRecord } from '../lib/matches';
 import { allMatches, filterMatches, matchupTable, pickMatches } from '../lib/results';
+import { GameSplit } from '../components/deck/GameSplit';
 import { Button, Panel, pct } from '../components/ui';
 
 const SHOWN = 10;
@@ -128,6 +129,7 @@ export function ResultsPage() {
                     {starts.recorded < matches.length && <span className="text-muted">{` · from the ${starts.recorded} of ${matches.length} matches that say who started`}</span>}
                   </p>
                 )}
+                <GameSplit matches={matches} className="mt-1 text-[13px] text-soft" />
               </Panel>
 
               <Panel title="Your decks against theirs">
@@ -194,6 +196,7 @@ export function ResultsPage() {
                     )
                   }
                 >
+                  {title && <GameSplit matches={picked} className="mb-3 text-[13px] text-soft" />}
                   <ul className="m-0 list-none p-0">
                     {(showAll ? picked : picked.slice(0, SHOWN)).map((m) => (
                       <li key={`${m.deckId}-${m.id}`} className="flex items-center gap-3 border-t border-line py-2.5">
@@ -211,6 +214,7 @@ export function ResultsPage() {
                           <div className="text-[13px] text-muted">
                             {dateFormat.format(m.at)}
                             {m.start && ` · on the ${m.start}`}
+                            {m.won > 0 && m.lost > 0 && m.gameOne && ` · ${m.gameOne === 'drawn' ? 'drew' : m.gameOne} game one`}
                           </div>
                           {m.note && <div className="text-[13px] text-soft">{m.note}</div>}
                         </div>

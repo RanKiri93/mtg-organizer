@@ -71,6 +71,7 @@ describe('collection rows', () => {
     expect(names(filterRows(rows, 'unused'))).toEqual(['Opt', 'Shock']);
     expect(names(filterRows(rows, 'short'))).toEqual(['Lightning Bolt']);
     expect(names(filterRows(rows, 'all', ' SPRINGS '))).toEqual([FULL]);
+    expect(names(filterRows(collectionRows([own('Lórien Revealed', 1), own('Opt', 1)], [], new Map()), 'all', 'lorien'))).toEqual(['Lórien Revealed']);
   });
 
   it('sorts by name, or dearest first with unpriced cards last', () => {

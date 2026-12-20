@@ -6,7 +6,7 @@ import type { Board } from '../../lib/deckDiff';
 import { deckShortfall } from '../../lib/owned';
 import { formatProblem } from '../../lib/legality';
 import { ManaCost } from '../ManaCost';
-import { useCardPreview } from '../CardPreview';
+import { PreviewName, useCardPreview } from '../CardPreview';
 import { Panel } from '../ui';
 import { useEditor } from './editor';
 import { QuickAdd } from './QuickAdd';
@@ -52,7 +52,7 @@ const SWAP_ICON = 'M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7';
 const MOVE_ICON = 'M5 12h14M13 6l6 6-6 6';
 
 function Row({ entry, board, saved, short, format }: { entry: ResolvedEntry; board: Board; saved: number; short: number; format: string }) {
-  const preview = useCardPreview(entry.card?.image);
+  const preview = useCardPreview(entry.card?.image, entry.card?.backImage);
   const a = useCardActions(entry.name, board);
   const delta = entry.quantity - saved;
   const removed = entry.quantity === 0;
@@ -99,7 +99,7 @@ function Row({ entry, board, saved, short, format }: { entry: ResolvedEntry; boa
           +
         </button>
       </span>
-      <span className={`ml-1 min-w-0 flex-1 truncate transition-colors duration-300 ${removed ? 'text-muted line-through' : ''}`}>{entry.name}</span>
+      <PreviewName rowHovers name={entry.name} card={entry.card} className={`ml-1 min-w-0 flex-1 truncate transition-colors duration-300 pointer-coarse:min-h-8 ${removed ? 'text-muted line-through' : ''}`} />
       <AnimatePresence>
         {delta !== 0 && (
           <motion.span

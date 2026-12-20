@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MatchResult } from '../../data/db';
-import { against, byOpponent, byStart, byVersion, dayOf, formatRecord, outcome, playedAt, record, suggestOpponents, winRate } from '../matches';
+import { against, byGame, byOpponent, byStart, byVersion, dayOf, formatRecord, gameOneOf, outcome, playedAt, record, suggestOpponents, winRate } from '../matches';
 
 let n = 0;
 const m = (opponent: string, won: number, lost: number, at = ++n): MatchResult => ({ id: `${opponent}${at}`, at, opponent, won, lost, note: '' });
@@ -52,6 +52,30 @@ describe('match records', () => {
     expect(suggestOpponents(['Living End', 'Burn'], played, 'burn')).toEqual([]);
     // Those met with other decks come last, and never twice.
     expect(suggestOpponents(['Living End'], played, '', [m('BURN', 2, 0), m('Storm', 0, 2)])).toEqual(['Living End', 'burn', 'Tron', 'Storm']);
+  });
+});
+
+describe('games before and after sideboarding', () => {
+  it('knows game one from a one-sided score, or when it was recorded', () => {
+    expect([gameOneOf(m('a', 2, 0)), gameOneOf(m('a', 0, 1)), gameOneOf(m('a', 2, 1)), gameOneOf(m('a', 0, 0))]).toEqual(['won', 'lost', undefined, undefined]);
+    expect(gameOneOf({ won: 2, lost: 1, gameOne: 'lost' })).toBe('lost');
+    expect(gameOneOf({ won: 2, lost: 0, gameOne: 'drawn' })).toBe('drawn');
+    // A record that contradicts the score gives way to it.
+    expect(gameOneOf({ won: 2, lost: 0, gameOne: 'lost' })).toBe('won');
+  });
+
+  it('counts single games, leaving out matches that do not say', () => {
+    const all = [m('a', 2, 0), m('a', 0, 2), { ...m('a', 2, 1), gameOne: 'lost' as const }, { ...m('a', 1, 2), gameOne: 'won' as const }, m('a', 1, 0), m('a', 2, 1)];
+    expect(byGame(all)).toEqual({ gameOne: { wins: 3, losses: 2, draws: 0 }, sideboarded: { wins: 3, losses: 3, draws: 0 }, unknown: 1 });
+  });
+
+  it('does not take a win off a match whose game one was drawn', () => {
+    expect(byGame([{ ...m('a', 2, 0), gameOne: 'drawn' }])).toEqual({ gameOne: { wins: 0, losses: 0, draws: 1 }, sideboarded: { wins: 2, losses: 0, draws: 0 }, unknown: 0 });
+  });
+
+  it('has nothing to say without a game known to be sideboarded', () => {
+    expect(byGame([])).toBeNull();
+    expect(byGame([m('a', 1, 0), m('a', 0, 1), m('a', 1, 2)])).toBeNull();
   });
 });
 

@@ -1,8 +1,9 @@
+import { useRef } from 'react';
 import { motion } from 'motion/react';
 import type { ResolvedEntry } from '../../lib/stats';
 import { isLand } from '../../lib/stats';
 import type { Board } from '../../lib/deckDiff';
-import { useCardPreview } from '../CardPreview';
+import { useCardPreview, useTapPreview } from '../CardPreview';
 import { useCardActions } from './Decklist';
 
 const btn =
@@ -10,7 +11,10 @@ const btn =
 
 function StackCard({ entry, board, saved, last }: { entry: ResolvedEntry; board: Board; saved: number; last: boolean }) {
   const a = useCardActions(entry.name, board);
-  const preview = useCardPreview(entry.card?.image);
+  const preview = useCardPreview(entry.card?.image, entry.card?.backImage);
+  const tap = useTapPreview(entry.card?.image, entry.card?.backImage);
+  // On touch screens the first tap lifts a covered card out of the pile, showing its buttons; the next one opens it.
+  const lifted = useRef(false);
   const delta = entry.quantity - saved;
   const removed = entry.quantity === 0;
   return (
@@ -30,9 +34,21 @@ function StackCard({ entry, board, saved, last }: { entry: ResolvedEntry; board:
           <span className="block p-2 text-xs">{entry.name}</span>
         )}
       </div>
-      <span className="absolute left-1.5 top-[9%] rounded-full bg-ink/90 px-2 py-0.5 text-xs font-bold tabular-nums">{`${entry.quantity}×`}</span>
+      {tap && (
+        <button
+          type="button"
+          aria-label={`Show ${entry.name}`}
+          className="absolute inset-0 cursor-pointer rounded-[7%] border-0 bg-transparent p-0"
+          onPointerDown={(e) => {
+            lifted.current = last || !!e.currentTarget.parentElement?.contains(document.activeElement);
+          }}
+          // A keyboard or screen reader press (detail 0) has no pointer, and opens the card at once.
+          onClick={(e) => (lifted.current || e.detail === 0 ? tap() : e.currentTarget.focus())}
+        />
+      )}
+      <span className="pointer-events-none absolute left-1.5 top-[9%] rounded-full bg-ink/90 px-2 py-0.5 text-xs font-bold tabular-nums">{`${entry.quantity}×`}</span>
       {delta !== 0 && (
-        <span className={`absolute right-1.5 top-[9%] rounded-full px-2 py-0.5 text-xs font-bold ${delta > 0 ? 'bg-plus text-ink' : 'bg-minus text-ink'}`}>
+        <span className={`pointer-events-none absolute right-1.5 top-[9%] rounded-full px-2 py-0.5 text-xs font-bold ${delta > 0 ? 'bg-plus text-ink' : 'bg-minus text-ink'}`}>
           {delta > 0 ? `+${delta}` : `−${-delta}`}
         </span>
       )}

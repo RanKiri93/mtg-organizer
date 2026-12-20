@@ -35,9 +35,10 @@ import {
   type PlayCard,
   type Zone,
 } from '../lib/playtest';
+import { loadPlaytest, playsList, storePlaytest, type KeptPlaytest } from '../lib/keptPlaytest';
 import { Button, fieldClass } from '../components/ui';
 import { tokenLabel, type DeckToken } from '../lib/tokens';
-import { useCardPreview } from '../components/CardPreview';
+import { PreviewName, useCardPreview } from '../components/CardPreview';
 
 const isPermanent = (e: ResolvedEntry) => !['Instant', 'Sorcery'].includes(primaryType(e.card));
 /** Where a card goes when it's played. */
@@ -407,7 +408,7 @@ function CardSheet({ card, game, tokens, act, onClose }: { card: PlayCard; game:
       <div className="mx-auto flex max-w-[1200px] flex-col gap-2.5">
         <div className="flex items-center justify-between gap-3">
           <span className="truncate font-semibold">
-            {card.entry.name}
+            <PreviewName name={card.entry.name} card={card.entry.card} className="font-semibold pointer-coarse:underline pointer-coarse:decoration-dotted pointer-coarse:underline-offset-4" />
             <span className="ml-2 text-[13px] font-normal text-muted">{`${card.token ? 'Token · ' : ''}${ZONE_NAMES[card.zone]}`}</span>
           </span>
           <button type="button" onClick={onClose} aria-label="Close" className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-raised text-bone hover:bg-line">
@@ -514,43 +515,71 @@ type Dialog = { kind: 'search' } | { kind: 'top'; uids: string[] } | { kind: 'to
 
 export function PlaytestPage() {
   const { id } = useParams();
+  return <Board key={id} id={id} />;
+}
+
+interface BoardState {
+  game: Game | null;
+  /** Every earlier state, for undo: also the games before a restart. */
+  past: Game[];
+  /** Worth keeping when the page closes: false for a hand just dealt on opening the page. */
+  keep: boolean;
+  /** Nothing has been done yet since a kept game was brought back. */
+  resumed?: boolean;
+}
+
+function Board({ id }: { id: string | undefined }) {
   const deck = useDeck(id);
   const main = useResolvedEntries(deck?.main).entries;
   const side = useResolvedEntries(deck?.side).entries;
-  // ?plan= picks a sideboard plan; without one it's game 1 with the main deck.
+  const [state, setState] = useState<BoardState>({ game: null, past: [], keep: false });
+  const game = state.game;
+  // ?plan= picks the sideboard plan to open with; after that the game knows its own.
   const [params, setParams] = useSearchParams();
   const entriesFor = (planId: string | null | undefined) => {
     if (!main || !side) return undefined;
     const plan = playableGuides(deck?.sideboardGuides ?? []).find((g) => g.id === planId);
     return { plan, entries: (plan ? afterSideboarding(main, side, plan) : main).filter((e) => e.quantity > 0) };
   };
-  const planId = params.get('plan');
+  const asked = params.get('plan') ?? undefined;
+  const planId = game ? game.plan : asked;
   const current = useMemo(() => entriesFor(planId), [main, side, deck, planId]);
   const entries = current?.entries;
   const tokens = useDeckTokens(entries);
-  // The game and every earlier state, for undo.
-  const [state, setState] = useState<{ game: Game | null; past: Game[] }>({ game: null, past: [] });
-  const game = state.game;
   const [selected, setSelected] = useState<string>();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [lookN, setLookN] = useState(3);
 
-  const act = useCallback((f: (g: Game) => Game) => setState((s) => (s.game ? { game: f(s.game), past: [...s.past.slice(-99), s.game] } : s)), []);
-  const reset = (g: Game) => {
-    setState({ game: g, past: [] });
+  const act = useCallback((f: (g: Game) => Game) => setState((s) => (s.game ? { game: f(s.game), past: [...s.past.slice(-99), s.game], keep: true } : s)), []);
+  // A new game is a step like any other, so a mistaken Restart can be undone.
+  const deal = (next: ReturnType<typeof entriesFor>, onPlay: boolean, mulligans = 0) => {
+    if (!next) return;
+    const dealt: Game = { ...newGame(next.entries, onPlay, mulligans), plan: next.plan?.id };
+    act(() => dealt);
     setSelected(undefined);
   };
-  const choosePlan = (id: string | undefined) => {
-    const next = entriesFor(id);
-    if (!next) return;
-    setParams(id ? { plan: id } : {}, { replace: true });
-    reset(newGame(next.entries, game?.onPlay ?? true));
-  };
-  const undo = useCallback(() => setState((s) => (s.past.length ? { game: s.past.at(-1)!, past: s.past.slice(0, -1) } : s)), []);
+  const undo = useCallback(() => setState((s) => (s.past.length ? { game: s.past.at(-1)!, past: s.past.slice(0, -1), keep: true } : s)), []);
 
   useEffect(() => {
-    if (entries && !game) setState({ game: newGame(entries, true), past: [] });
-  }, [entries, game]);
+    if (!id || !current || game) return;
+    const kept = loadPlaytest(id);
+    // After a change to the list you want to try the new one, so the old game is let go.
+    const usable: KeptPlaytest | undefined = kept && playsList(kept.game, entriesFor(kept.game.plan)!.entries) ? kept : undefined;
+    const plan = current.plan?.id;
+    if (usable && (!plan || usable.game.plan === plan)) setState({ ...usable, keep: true, resumed: true });
+    // Opened to try another sideboard plan: the game that was going is one Undo away.
+    else setState({ game: { ...newGame(current.entries, true), plan }, past: usable ? [...usable.past, usable.game] : [], keep: !!usable });
+  }, [id, current, game]);
+
+  useEffect(() => {
+    if (id && state.game && state.keep) storePlaytest(id, { game: state.game, past: state.past });
+  }, [id, state]);
+
+  // The address follows the game, so a reload opens the same one.
+  const playing = game?.plan;
+  useEffect(() => {
+    if (game && playing !== asked) setParams(playing ? { plan: playing } : {}, { replace: true });
+  }, [!game, playing, asked]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -596,26 +625,32 @@ export function PlaytestPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button onClick={() => act(nextTurn)} disabled={game.toBottom > 0}>
-              Next turn
+              {game.drawFirst ? 'Draw for turn 1' : 'Next turn'}
             </Button>
-            <Button variant="outline" onClick={() => act((g) => draw(g))} disabled={!lib.length}>
+            <Button variant="outline" onClick={() => act((g) => (g.drawFirst ? nextTurn(g) : draw(g)))} disabled={!lib.length || game.toBottom > 0}>
               Draw
             </Button>
-            <Button variant="outline" onClick={() => reset(newGame(entries, game.onPlay, game.mulligans + 1))} disabled={game.turn > 1 || game.mulligans >= 6}>
+            <Button variant="outline" onClick={() => deal(current, game.onPlay, game.mulligans + 1)} disabled={game.turn > 1 || (!game.onPlay && !game.drawFirst) || game.mulligans >= 6}>
               Mulligan
             </Button>
             <Button variant="outline" onClick={undo} disabled={!state.past.length} title="Undo (Ctrl+Z)">
               Undo
             </Button>
-            <Button variant="ghost" onClick={() => reset(newGame(entries, !game.onPlay))}>
+            <Button variant="ghost" onClick={() => deal(current, !game.onPlay)}>
               {game.onPlay ? 'New game on the draw' : 'New game on the play'}
             </Button>
-            <Button variant="ghost" onClick={() => reset(newGame(entries, game.onPlay))}>
+            <Button variant="ghost" onClick={() => deal(current, game.onPlay)}>
               Restart
             </Button>
-            <GamePicker guides={deck.sideboardGuides} value={plan?.id} onChange={choosePlan} />
+            <GamePicker guides={deck.sideboardGuides} value={plan?.id} onChange={(planId) => deal(entriesFor(planId), game.onPlay)} />
           </div>
         </div>
+
+        {state.resumed && (
+          <p role="status" className="m-0 text-sm text-soft">
+            Your last game with this deck is still here. Restart deals a new hand.
+          </p>
+        )}
 
         {plan && (
           <p className="m-0 text-sm text-soft">

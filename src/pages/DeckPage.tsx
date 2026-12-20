@@ -6,6 +6,7 @@ import { addToWishlist, copyDeck, deleteDeck, saveDeckList, updateDeck, useCard,
 import { countCards, withoutEmpty } from '../lib/deckDiff';
 import { checkDeck, problems } from '../lib/legality';
 import { loadGame } from '../lib/game/keptGame';
+import { storePlaytest } from '../lib/keptPlaytest';
 import { loadMatch } from '../lib/liveMatch';
 import { staleLines } from '../lib/guides';
 import { isBasicLand } from '../lib/wishlist';
@@ -116,6 +117,7 @@ function DeckView({ id }: { id: string | undefined }) {
   const remove = async () => {
     if (!confirm(`Delete “${deck.name}”? You can restore it from Recently deleted on this device for ${TRASH_DAYS} days.`)) return;
     await deleteDeck(deck.id);
+    storePlaytest(deck.id, undefined);
     navigate('/', { state: { deleted: deck.id } });
   };
 

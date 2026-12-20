@@ -29,6 +29,8 @@ import {
 } from '../lib/liveMatch';
 import { suggestOpponents } from '../lib/matches';
 import { otherMatches } from '../lib/results';
+import { ROUND_LENGTHS, clockEnd, loadClock, loadLength, storeClock, storeLength, type RoundLength } from '../lib/roundClock';
+import { useRoundClock } from '../components/RoundClock';
 import { Swaps } from '../components/deck/SideboardGuides';
 import { Button, Panel, fieldClass } from '../components/ui';
 
@@ -46,6 +48,7 @@ const LENGTHS: [1 | 3, string][] = [
   [3, 'Best of three'],
   [1, 'Best of one'],
 ];
+const CLOCKS: [RoundLength, string][] = ROUND_LENGTHS.map((m) => [m, `${m} min`]);
 /** Life totals that fit on one line on a phone. */
 const TRAIL = 8;
 
@@ -121,17 +124,24 @@ function OpponentField({ deck, value, onChange }: { deck: Deck; value: string; o
   );
 }
 
-function Setup({ deck, onStart }: { deck: Deck; onStart: (m: LiveMatch) => void }) {
+function Setup({ deck, onStart }: { deck: Deck; onStart: (m: LiveMatch, clock: number | undefined) => void }) {
   const [opponent, setOpponent] = useState('');
   const [bestOf, setBestOf] = useState<1 | 3>(3);
   const [start, setStart] = useState<Start>();
+  const [length, setLength] = useState(() => loadLength());
+  const begin = () => {
+    const now = Date.now();
+    storeLength(length);
+    onStart(newMatch({ opponent, bestOf, start }, now), length && clockEnd(length, now));
+  };
   return (
     <Panel title="New match">
       <div className="flex flex-col gap-5">
         <OpponentField deck={deck} value={opponent} onChange={setOpponent} />
         <Choices label="Match" options={LENGTHS} value={bestOf} onPick={setBestOf} />
         <Choices label="Game one (optional)" options={STARTS} value={start} onPick={(s) => setStart((cur) => (cur === s ? undefined : s))} />
-        <Button className="self-start" onClick={() => onStart(newMatch({ opponent, bestOf, start }, Date.now()))}>
+        <Choices label="Round clock (optional)" options={CLOCKS} value={length} onPick={(l) => setLength((cur) => (cur === l ? undefined : l))} />
+        <Button className="self-start" onClick={begin}>
           Start match
         </Button>
       </div>
@@ -295,6 +305,12 @@ function MatchView({ deck }: { deck: Deck }) {
     if (match) setKept(storeMatch(deck.id, match));
   }, [deck.id, match]);
   useScreenOn(!!match);
+  const [clock, setClock] = useState(() => (match ? loadClock(deck.id) : undefined));
+  const changeClock = (endsAt: number | undefined) => {
+    setClock(endsAt);
+    storeClock(deck.id, endsAt);
+  };
+  const round = useRoundClock(clock, changeClock);
 
   const update = (f: (m: LiveMatch) => LiveMatch) => setMatch((m) => m && f(m));
   const setOpponent = (opponent: string) => update((m) => ({ ...m, opponent }));
@@ -310,18 +326,21 @@ function MatchView({ deck }: { deck: Deck }) {
   const discard = () => {
     if (!confirm('Throw away this match without saving it?')) return;
     storeMatch(deck.id, undefined);
+    changeClock(undefined);
     setMatch(undefined);
     setEnded(false);
   };
 
   return (
     <div className="mx-auto flex max-w-[640px] flex-col gap-3">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex items-center justify-between gap-3">
         <Link to={`/decks/${deck.id}`} className="inline-flex min-h-11 min-w-0 items-center text-soft">
           <span className="truncate">{`← ${deck.name}`}</span>
         </Link>
+        {match && round.button}
         {match && <span className="shrink-0 text-[15px] font-semibold tabular-nums">{`${game ? `Game ${match.games.length} · ` : ''}${score(match).won}–${score(match).lost}`}</span>}
       </div>
+      {match && round.controls}
       <h1 className="sr-only">{match?.opponent.trim() ? `Match against ${match.opponent}` : 'Match'}</h1>
       {match && !kept && (
         <p role="alert" className="m-0 rounded-xl bg-warn-bg px-4 py-3 text-sm text-warn">
@@ -330,7 +349,13 @@ function MatchView({ deck }: { deck: Deck }) {
       )}
 
       {!match ? (
-        <Setup deck={deck} onStart={setMatch} />
+        <Setup
+          deck={deck}
+          onStart={(m, endsAt) => {
+            changeClock(endsAt);
+            setMatch(m);
+          }}
+        />
       ) : game ? (
         <>
           <LifePad name={match.opponent.trim() || 'Opponent'} trail={lifeTrail(game, 'them')} onChange={(d) => { const now = Date.now(); update((m) => changeLife(m, 'them', d, now)); }} />
@@ -350,6 +375,7 @@ function MatchView({ deck }: { deck: Deck }) {
           onOpponent={setOpponent}
           onSaved={() => {
             storeMatch(deck.id, undefined);
+            changeClock(undefined);
             navigate(`/decks/${deck.id}`, { replace: true });
           }}
         />

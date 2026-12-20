@@ -5,7 +5,7 @@ import { afterSideboarding, playableGuides } from '../../lib/guides';
 import type { ResolvedEntry } from '../../lib/stats';
 import { isLand, shuffledLibrary } from '../../lib/stats';
 import { Button, Panel } from '../ui';
-import { useCardPreview } from '../CardPreview';
+import { useCardPreview, useTapPreview } from '../CardPreview';
 import { DrawOdds } from './DrawOdds';
 import { GamePicker } from './GamePicker';
 
@@ -19,7 +19,8 @@ interface DrawState {
 
 function HandCard({ entry, index }: { entry: ResolvedEntry; index: number }) {
   const card = entry.card;
-  const preview = useCardPreview(card?.image);
+  const preview = useCardPreview(card?.image, card?.backImage);
+  const tap = useTapPreview(card?.image, card?.backImage);
   return (
     <motion.figure
       {...preview}
@@ -34,6 +35,7 @@ function HandCard({ entry, index }: { entry: ResolvedEntry; index: number }) {
       ) : (
         <figcaption className="flex h-full items-end p-2 text-xs leading-tight">{entry.name}</figcaption>
       )}
+      {tap && <button type="button" aria-label={`Show ${entry.name}`} onClick={tap} className="absolute inset-0 cursor-pointer rounded-[10px] border-0 bg-transparent p-0" />}
     </motion.figure>
   );
 }

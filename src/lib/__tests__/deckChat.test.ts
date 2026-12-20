@@ -166,6 +166,12 @@ describe('deck chat context', () => {
     expect(notesText(played)).toContain('By who started game one (2 matches say): 0–1 on the play, 1–0 on the draw.');
   });
 
+  it('tells Claude how games go before and after sideboarding', () => {
+    const match = { id: 'x', at: 1, opponent: 'Tron', won: 0, lost: 2, note: '' };
+    const played = { ...meta, matches: [match, { ...match, id: 'y', won: 2, lost: 1, gameOne: 'lost' as const }, { ...match, id: 'z', won: 1, lost: 2 }] };
+    expect(notesText(played)).toContain('Single games won–lost: 0–2 in game one, 2–1 after sideboarding (1 matches left out, not saying who won game one). vs Tron 0–2 in game one, 2–1 after sideboarding.');
+  });
+
   it('builds a short handoff prompt without card text', () => {
     const p = handoffPrompt(meta, main, side);
     expect(p).toMatch(/^I'd like to talk through my Magic: The Gathering deck "Burn" \(Modern\)/);

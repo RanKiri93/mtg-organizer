@@ -117,9 +117,9 @@ export function nextStart(m: LiveMatch): Start | undefined {
   return last?.start;
 }
 
-/** The match as the log keeps it. Its start is game one's. */
+/** The match as the log keeps it. Its start is game one's, and how game one went is kept to tell it from the sideboarded games. */
 export function toResult(m: LiveMatch, note: string): MatchResult {
-  const start = m.games[0]?.start;
+  const { start, result: gameOne } = m.games[0] ?? {};
   return {
     id: m.id,
     at: m.startedAt,
@@ -127,6 +127,7 @@ export function toResult(m: LiveMatch, note: string): MatchResult {
     ...score(m),
     note: note.trim(),
     ...(start && { start }),
+    ...(gameOne && { gameOne }),
   };
 }
 

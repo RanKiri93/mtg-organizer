@@ -4,6 +4,8 @@ import type { Deck, SideboardGuide } from '../../data/db';
 import { updateDeck } from '../../data/repo';
 import type { DeckEntry } from '../../lib/parseDeck';
 import { Button, Panel, fieldClass } from '../ui';
+import { KeptNotice, useKeptForm } from '../keptForm';
+import { loadForm } from '../../lib/formStore';
 import { against, formatRecord, record } from '../../lib/matches';
 import { fixGuide, playableGuides, staleLines } from '../../lib/guides';
 
@@ -52,41 +54,60 @@ function SwapPicker({ label, pool, value, onChange }: { label: string; pool: Dec
   );
 }
 
+type PlanForm = Omit<SideboardGuide, 'id'>;
+const NEW_PLAN: PlanForm = { opponent: '', in: [], out: [], notes: '' };
+const isLines = (x: unknown) => Array.isArray(x) && x.every((e) => typeof e?.name === 'string' && typeof e?.quantity === 'number');
+const isPlanForm = (x: unknown): x is PlanForm => {
+  const f = x as PlanForm | null;
+  return !!f && typeof f.opponent === 'string' && typeof f.notes === 'string' && isLines(f.in) && isLines(f.out);
+};
+const formName = (guideId: string | undefined) => `guide:${guideId ?? 'new'}`;
+/** Whether a plan (or a new one, without an id) was left half written. */
+const unfinished = (deckId: string, guideId?: string) => !!loadForm(deckId, formName(guideId), isPlanForm);
+
 function GuideForm({ deck, guide, onDone }: { deck: Deck; guide?: SideboardGuide; onDone: (id?: string) => void }) {
-  const [opponent, setOpponent] = useState(guide?.opponent ?? '');
-  const [ins, setIns] = useState(guide?.in ?? []);
-  const [outs, setOuts] = useState(guide?.out ?? []);
-  const [notes, setNotes] = useState(guide?.notes ?? '');
+  const saved: PlanForm = guide ? { opponent: guide.opponent, in: guide.in, out: guide.out, notes: guide.notes } : NEW_PLAN;
+  const { form, set, discard, finish, keptFrom } = useKeptForm(deck.id, formName(guide?.id), saved, isPlanForm);
+  const { opponent, in: ins, out: outs, notes } = form;
   const balanced = sum(ins) === sum(outs);
 
   const save = async () => {
     const next: SideboardGuide = { id: guide?.id ?? crypto.randomUUID(), opponent: opponent.trim() || 'Unnamed matchup', in: ins, out: outs, notes: notes.trim() };
     const guides = guide ? deck.sideboardGuides.map((g) => (g.id === guide.id ? next : g)) : [...deck.sideboardGuides, next];
     await updateDeck(deck.id, { sideboardGuides: guides });
+    finish();
     onDone(next.id);
   };
   const remove = async () => {
     await updateDeck(deck.id, { sideboardGuides: deck.sideboardGuides.filter((g) => g.id !== guide!.id) });
+    finish();
     onDone();
   };
 
   return (
     <div className="flex flex-col gap-4">
+      <KeptNotice at={keptFrom} onDiscard={discard} />
       <label className="block">
         <span className="mb-1.5 block text-[13px] text-muted">Opponent deck</span>
-        <input className={fieldClass} value={opponent} onChange={(e) => setOpponent(e.target.value)} placeholder="Living End" />
+        <input className={fieldClass} value={opponent} onChange={(e) => set({ opponent: e.target.value })} placeholder="Living End" />
       </label>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-4">
-        <SwapPicker label="Bring in" pool={deck.side} value={ins} onChange={setIns} />
-        <SwapPicker label="Take out" pool={deck.main} value={outs} onChange={setOuts} />
+        <SwapPicker label="Bring in" pool={deck.side} value={ins} onChange={(v) => set({ in: v })} />
+        <SwapPicker label="Take out" pool={deck.main} value={outs} onChange={(v) => set({ out: v })} />
       </div>
       <label className="block">
         <span className="mb-1.5 block text-[13px] text-muted">Notes</span>
-        <textarea className={`${fieldClass} min-h-24`} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="What changes in this matchup?" />
+        <textarea className={`${fieldClass} min-h-24`} value={notes} onChange={(e) => set({ notes: e.target.value })} placeholder="What changes in this matchup?" />
       </label>
       <div className="flex flex-wrap items-center gap-2">
         <Button onClick={save}>Save matchup</Button>
-        <Button variant="ghost" onClick={() => onDone(guide?.id)}>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            finish();
+            onDone(guide?.id);
+          }}
+        >
           Cancel
         </Button>
         {guide && (
@@ -123,8 +144,10 @@ function StaleWarning({ deck, guide }: { deck: Deck; guide: SideboardGuide }) {
 
 export function SideboardGuides({ deck }: { deck: Deck }) {
   const guides = deck.sideboardGuides;
-  const [activeId, setActiveId] = useState<string | undefined>(guides[0]?.id);
-  const [editing, setEditing] = useState<'new' | 'current' | null>(null);
+  // A plan left half written opens where it was left.
+  const [leftOpen] = useState(() => (unfinished(deck.id) ? 'new' : guides.find((g) => unfinished(deck.id, g.id))?.id));
+  const [activeId, setActiveId] = useState<string | undefined>(leftOpen && leftOpen !== 'new' ? leftOpen : guides[0]?.id);
+  const [editing, setEditing] = useState<'new' | 'current' | null>(leftOpen ? (leftOpen === 'new' ? 'new' : 'current') : null);
   const active = guides.find((g) => g.id === activeId) ?? guides[0];
 
   const played = active ? against(deck.matches ?? [], active.opponent) : [];
@@ -141,17 +164,18 @@ export function SideboardGuides({ deck }: { deck: Deck }) {
             aria-selected={selected}
             onClick={() => {
               setActiveId(g.id);
-              setEditing(null);
+              setEditing(unfinished(deck.id, g.id) ? 'current' : null);
             }}
             className={`min-h-11 cursor-pointer rounded-full px-4 text-sm ${selected ? 'border-0 bg-bone font-semibold text-ink' : 'border border-line bg-transparent text-soft hover:bg-raised'}`}
           >
             {`vs ${g.opponent}`}
+            {!selected && unfinished(deck.id, g.id) && ' · unsaved'}
             {staleLines(g, deck.main, deck.side).length > 0 && <span className="ml-2 inline-block size-2 rounded-full bg-warn align-middle" aria-label="needs updating" />}
           </button>
         );
       })}
       <button type="button" onClick={() => setEditing('new')} className="min-h-11 cursor-pointer rounded-full border border-line bg-transparent px-4 text-sm text-soft hover:bg-raised">
-        + Matchup
+        {editing !== 'new' && unfinished(deck.id) ? '+ Matchup · unsaved' : '+ Matchup'}
       </button>
     </div>
   );

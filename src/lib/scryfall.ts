@@ -86,11 +86,33 @@ async function throttledFetch(url: string, init?: RequestInit, batch = false): P
 export const cardKey = (name: string) => name.trim().toLowerCase();
 
 /**
+ * Lower case, without what a keyboard or another site may leave out or write
+ * differently: accents, apostrophes and hyphens. Commas stay, since a few real
+ * cards differ by nothing else ("Lava Axe" and "Lava, Axe").
+ */
+export function plainName(name: string): string {
+  const lower = cardKey(name);
+  if (/^[a-z0-9, ]*$/.test(lower)) return lower.replace(/ +/g, ' ');
+  const plain = lower
+    .normalize('NFD')
+    .replace(/æ/g, 'ae')
+    .replace(/œ/g, 'oe')
+    .replace(/ø/g, 'o')
+    .replace(/[-‐‑–/\s]+/g, ' ')
+    .replace(/[^\p{L}\p{N}, ]/gu, '')
+    .trim();
+  // "_____" is a real card.
+  return plain || lower;
+}
+
+/**
  * One key for a card however its name is written. Two-part cards go by their
  * full name on Scryfall ("Sink into Stupor // Soporific Springs") but by the
- * front alone in most exported lists, so names are compared with this key.
+ * front alone in most exported lists, and many lists drop accents ("Lorien
+ * Revealed"), so names are compared with this key. Only for comparing: what
+ * is stored goes by cardKey.
  */
-export const sameCardKey = (name: string) => cardKey(name).split(' // ')[0];
+export const sameCardKey = (name: string) => plainName(name.split(' // ')[0]);
 export const sameCard = (a: string, b: string) => sameCardKey(a) === sameCardKey(b);
 
 /** A card's line in a list: the one spelled the same if there is one (older decks can hold both spellings), else any spelling. */

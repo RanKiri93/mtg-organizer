@@ -10,7 +10,7 @@ import { afterSideboarding, staleLines } from '../guides';
 import { checkDeck, problems } from '../legality';
 import { OwnedMap } from '../owned';
 import { parseDeck } from '../parseDeck';
-import type { Card } from '../scryfall';
+import { sameCard, type Card } from '../scryfall';
 
 const FULL = 'Sink into Stupor // Soporific Springs';
 const FRONT = 'Sink into Stupor';
@@ -73,5 +73,24 @@ describe('two-part card names', () => {
   it('leaves alone the cards that really have slashes in their name', () => {
     const names = ['SP//dr, Piloted by Peni', 'Summon: Choco/Mog'];
     expect(parseDeck(names.map((n) => `1 ${n}`).join('\n')).main.map((e) => e.name)).toEqual(names);
+  });
+});
+
+describe('names typed without their accents', () => {
+  it('are the same card, also with other apostrophes and hyphens', () => {
+    const same = [['Lorien Revealed', 'Lórien Revealed'], ['Troll of Khazad dum', 'Troll of Khazad-dûm'], ['Urza’s Saga', "Urza's Saga"], ['Will o the Wisp', "Will-o'-the-Wisp"], ['Ætherling', 'Aetherling']];
+    for (const [a, b] of same) expect(sameCard(a, b), a).toBe(true);
+  });
+
+  it('never mixes up real cards whose names are nearly alike', () => {
+    const apart = [['Lava Axe', 'Lava, Axe'], ['_____', '______'], ['Fire // Ice', 'Firebolt']];
+    for (const [a, b] of apart) expect(sameCard(a, b), a).toBe(false);
+  });
+
+  it('count together for copies owned and the four-copy limit', () => {
+    expect(new OwnedMap([{ name: 'Lórien Revealed', quantity: 4 }]).get('Lorien Revealed')).toBe(4);
+    const lorien = { ...card, name: 'Lórien Revealed' };
+    const found = problems(checkDeck([{ name: 'Lorien Revealed', quantity: 4, card: lorien }], [{ name: 'Lórien Revealed', quantity: 1, card: lorien }], 'modern'));
+    expect(found.map((c) => c.text)).toContain('5 copies of Lorien Revealed across main and sideboard');
   });
 });

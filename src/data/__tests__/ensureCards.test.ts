@@ -41,6 +41,32 @@ const offline = () =>
     throw new TypeError('Failed to fetch');
   });
 
+describe('ensureCards when Scryfall answers with another spelling', () => {
+  beforeEach(async () => {
+    await db.cards.clear();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const answer = (data: string[], not_found: string[] = []) =>
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: data.map(scryfallCard), not_found: not_found.map((name) => ({ name })) }))));
+
+  it('finds the card under the name the deck uses, and asks only once', async () => {
+    answer(['Lórien Revealed', "Urza's Saga", 'Brazen Borrower // Petty Theft', 'Fire // Ice']);
+    const names = ['Lorien Revealed', 'Urza’s Saga', 'Petty Theft', 'Fire', 'Fire // Ice'];
+    await expect(ensureCards(names)).resolves.toEqual([]);
+    const cards = await db.cards.bulkGet(names.map((n) => n.toLowerCase()));
+    expect(cards.map((c) => c?.name)).toEqual(['Lórien Revealed', "Urza's Saga", 'Brazen Borrower // Petty Theft', 'Fire // Ice', 'Fire // Ice']);
+    await ensureCards(names);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports every name it has no card for, as the deck writes it', async () => {
+    answer(['Lightning Bolt', 'Something Else'], ['Firee']);
+    await expect(ensureCards(['Lightning Bolt', 'Firee // Ice', 'Mystery'])).resolves.toEqual(['Firee // Ice', 'Mystery']);
+  });
+});
+
 describe('ensureCards when Scryfall cannot be reached', () => {
   beforeEach(async () => {
     await db.cards.clear();

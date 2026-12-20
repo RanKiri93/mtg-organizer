@@ -44,6 +44,8 @@ export interface MatchResult {
   note: string;
   /** Whether you were on the play or on the draw in game one; missing when not recorded. */
   start?: 'play' | 'draw';
+  /** How game one went; the rest were played after sideboarding. Missing when not recorded, though the score may say (see gameOneOf). */
+  gameOne?: 'won' | 'lost' | 'drawn';
 }
 
 /** What the player wants from a deck they're building from scratch. */

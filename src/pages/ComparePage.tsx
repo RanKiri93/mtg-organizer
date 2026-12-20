@@ -18,8 +18,8 @@ const size = (es: { quantity: number }[]) => es.reduce((n, e) => n + e.quantity,
 const numCol = 'w-20 px-1.5 text-center align-bottom sm:w-32';
 
 function CardRow({ row, card }: { row: CompareRow; card?: Card }) {
-  const preview = useCardPreview(card?.image);
-  const tap = useTapPreview(card?.image);
+  const preview = useCardPreview(card?.image, card?.backImage);
+  const tap = useTapPreview(card?.image, card?.backImage);
   const cell = (n: number, other: number) => (
     <td className={`${numCol} py-2 tabular-nums`}>
       <span className={`inline-block min-w-8 rounded-full px-2 py-0.5 ${n > other ? 'bg-plus-bg font-semibold text-plus' : n ? '' : 'text-muted'}`}>{n || '–'}</span>

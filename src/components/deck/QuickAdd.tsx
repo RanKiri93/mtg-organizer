@@ -31,7 +31,7 @@ async function findCards(query: string): Promise<Card[]> {
 }
 
 function Result({ card, active, format, owned, onPick, onHover }: { card: Card; active: boolean; format: string; owned: number; onPick: () => void; onHover: () => void }) {
-  const preview = useCardPreview(card.image);
+  const preview = useCardPreview(card.image, card.backImage);
   const status = card.legalities[format];
   const illegal = format !== 'other' && status !== 'legal' && status !== 'restricted';
   return (
@@ -172,7 +172,7 @@ function SearchBox({ format, colors, board, owned, onPick }: { format: string; c
 }
 
 function Suggestion({ card, onPick }: { card: Card; onPick: () => void }) {
-  const preview = useCardPreview(card.image);
+  const preview = useCardPreview(card.image, card.backImage);
   return (
     <li>
       <button type="button" onClick={onPick} {...preview} className="group flex w-28 cursor-pointer flex-col gap-1 border-0 bg-transparent p-0 text-left text-bone">

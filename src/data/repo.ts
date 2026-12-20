@@ -176,16 +176,22 @@ export async function ensureCards(names: string[], onProgress?: (done: number, t
     if (uncached.length) throw e;
     return [];
   }
-  const { found, notFound: missedFronts } = result;
-  const notFound = missedFronts.map((f) => query.get(f) ?? f);
 
-  // Scryfall returns canonical names ("Delver of Secrets // Insectile Aberration"),
-  // so also store each card under the name the deck asked for.
-  const rows: Card[] = [];
-  for (const card of found) {
-    rows.push(card);
-    const front = cardKey(card.name.split(' // ')[0]);
-    if (front !== card.key && stale.includes(front)) rows.push({ ...card, key: front });
+  // Scryfall answers with the official name ("Lórien Revealed", "Delver of Secrets //
+  // Insectile Aberration") also when asked for "Lorien Revealed" or one half, so store
+  // each card under the name the deck uses too.
+  const { found } = result;
+  const official = new Set(found.map((c) => c.key));
+  const byFront = new Map(found.map((c) => [sameCardKey(c.name), c]));
+  const byBack = new Map(found.flatMap((c) => c.name.split(' // ').slice(1).map((back) => [sameCardKey(back), c] as const)));
+  const rows: Card[] = [...found];
+  const notFound: string[] = [];
+  for (const name of wanted) {
+    const key = cardKey(name);
+    if (official.has(key)) continue;
+    const card = byFront.get(sameCardKey(name)) ?? byBack.get(sameCardKey(name));
+    if (card) rows.push({ ...card, key });
+    else notFound.push(name);
   }
   await db.cards.bulkPut(rows);
   return notFound;

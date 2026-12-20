@@ -5,9 +5,10 @@ import { Link } from 'react-router';
 import type { Deck, MatchResult } from '../../data/db';
 import { deleteMatch, saveMatch, useDecks } from '../../data/repo';
 import { loadMatch } from '../../lib/liveMatch';
-import { SCORES, byOpponent, byStart, dayOf, formatRecord, newestFirst, outcome, playedAt, record, suggestOpponents, winRate, type MatchRecord } from '../../lib/matches';
+import { SCORES, against, byOpponent, byStart, dayOf, formatRecord, newestFirst, outcome, playedAt, record, suggestOpponents, winRate, type MatchRecord } from '../../lib/matches';
 import { otherMatches } from '../../lib/results';
 import { Button, Panel, fieldClass, pct } from '../ui';
+import { GameSplit } from './GameSplit';
 
 const SHOWN = 5;
 const SUGGESTED = 8;
@@ -24,6 +25,7 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
   const [score, setScore] = useState<readonly [number, number] | null>(match ? [match.won, match.lost] : null);
   const [note, setNote] = useState(match?.note ?? '');
   const [start, setStart] = useState<MatchResult['start']>(match?.start);
+  const [gameOne, setGameOne] = useState<MatchResult['gameOne']>(match?.gameOne);
   // When it's being logged, or when it was: the date field starts there.
   const [at] = useState(() => match?.at ?? Date.now());
   const [day, setDay] = useState(() => dayOf(at));
@@ -36,6 +38,10 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
     otherMatches(decks ?? [], deck),
   ).slice(0, SUGGESTED);
 
+  // Any other score already says who won game one, unless the match was followed live and knows better.
+  const split = !!score && score[0] > 0 && score[1] > 0;
+  const sameScore = score?.[0] === match?.won && score?.[1] === match?.lost;
+
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!score) return;
@@ -47,6 +53,7 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
       lost: score[1],
       note: note.trim(),
       ...(start && { start }),
+      ...(gameOne && (split || sameScore) && { gameOne }),
     });
     onDone();
   };
@@ -91,6 +98,26 @@ function MatchForm({ deck, match, onDone }: { deck: Deck; match?: MatchResult; o
           })}
         </div>
       </fieldset>
+      {split && (
+        <div role="group" aria-labelledby={`${group}-first`}>
+          <span id={`${group}-first`} className="mb-1.5 block text-[13px] text-muted">
+            Who won game one? (optional)
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {(['won', 'lost'] as const).map((g) => (
+              <button
+                key={g}
+                type="button"
+                aria-pressed={gameOne === g}
+                onClick={() => setGameOne((cur) => (cur === g ? undefined : g))}
+                className={`min-h-11 cursor-pointer rounded-full border px-4 text-[15px] ${gameOne === g ? 'border-bone bg-bone font-semibold text-ink' : 'border-line bg-transparent text-soft hover:bg-raised'}`}
+              >
+                {g === 'won' ? 'I did' : 'They did'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div role="group" aria-labelledby={`${group}-start`}>
         <span id={`${group}-start`} className="mb-1.5 block text-[13px] text-muted">
           Game one (optional)
@@ -185,6 +212,7 @@ export function MatchLog({ deck }: { deck: Deck }) {
                   {starts.recorded < matches.length && <span className="text-muted">{` · from the ${starts.recorded} of ${matches.length} matches that say who started`}</span>}
                 </p>
               )}
+              <GameSplit matches={matches} className="mt-1 text-[13px] text-soft" />
               {split && <p className="m-0 mt-1 text-[13px] text-muted">{`${formatRecord(record(since))} since you last changed the list, ${dateFormat.format(changedAt)}`}</p>}
               <table className="mt-4 w-full border-collapse text-sm">
                 <thead>
@@ -197,7 +225,10 @@ export function MatchLog({ deck }: { deck: Deck }) {
                 <tbody>
                   {byOpponent(matches).map((r) => (
                     <tr key={r.opponent} className="border-t border-line">
-                      <td className="py-2 [overflow-wrap:anywhere]">{r.opponent}</td>
+                      <td className="py-2 [overflow-wrap:anywhere]">
+                        {r.opponent}
+                        <GameSplit brief matches={against(matches, r.opponent)} className="text-[12px] text-muted" />
+                      </td>
                       <td className="whitespace-nowrap py-2 pl-3 text-right tabular-nums">{formatRecord(r)}</td>
                       <td className="py-2 pl-3 text-right tabular-nums text-soft">{rateText(r)}</td>
                     </tr>
@@ -221,9 +252,10 @@ export function MatchLog({ deck }: { deck: Deck }) {
                       <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                         <div className="flex flex-wrap items-baseline gap-x-2 text-[15px]">
                           {m.opponent}
-                          <span className="whitespace-nowrap text-[13px] text-muted">
+                          <span className="text-[13px] text-muted">
                             {dateFormat.format(m.at)}
                             {m.start && ` · on the ${m.start}`}
+                            {m.won > 0 && m.lost > 0 && m.gameOne && ` · ${m.gameOne === 'drawn' ? 'drew' : m.gameOne} game one`}
                           </span>
                         </div>
                         {m.note && <div className="text-[13px] text-soft">{m.note}</div>}

@@ -33,6 +33,10 @@ export interface Game {
   /** Cards still to put on the bottom after a London mulligan. */
   toBottom: number;
   landPlayed: boolean;
+  /** On the draw, until you've drawn for your first turn. */
+  drawFirst?: boolean;
+  /** The sideboard plan (guide id) this game is played with; missing for the main deck. */
+  plan?: string;
   life: number;
   opponentLife: number;
 }
@@ -45,7 +49,7 @@ const fresh = (entry: ResolvedEntry, zone: Zone): PlayCard => ({ uid: uid(), ent
 export function newGame(entries: ResolvedEntry[], onPlay: boolean, mulligans = 0, random = Math.random): Game {
   const cards = shuffledLibrary(entries, random).map((e) => fresh(e, 'library'));
   cards.slice(0, 7).forEach((c) => (c.zone = 'hand'));
-  return { cards, turn: 1, onPlay, mulligans, toBottom: mulligans, landPlayed: false, life: 20, opponentLife: 20 };
+  return { cards, turn: 1, onPlay, mulligans, toBottom: mulligans, landPlayed: false, ...(!onPlay && { drawFirst: true }), life: 20, opponentLife: 20 };
 }
 
 export const inZone = (g: Game, z: Zone) => g.cards.filter((c) => c.zone === z);
@@ -199,7 +203,9 @@ export function createTokenCards(g: Game, card: Card, n = 1): Game {
 
 export const update = (g: Game, id: string, change: Partial<PlayCard>): Game => ({ ...g, cards: g.cards.map((c) => (c.uid === id ? { ...c, ...change } : c)) });
 
+/** Untaps and draws for the next turn. On the draw, the first call only draws for turn 1. */
 export function nextTurn(g: Game): Game {
+  if (g.drawFirst) return draw({ ...g, drawFirst: undefined });
   return draw({ ...g, turn: g.turn + 1, landPlayed: false, cards: g.cards.map((c) => ({ ...c, tapped: false })) });
 }
 

@@ -5,20 +5,17 @@ import { updateDeck } from '../../data/repo';
 import type { Deck, DeckBrief } from '../../data/db';
 import type { ResolvedEntry } from '../../lib/stats';
 import { SLOTS, SLOT_NAMES, fillSlots, guessSlot, type SlotFill, type SlotKey } from '../../lib/buildPlan';
-import { useCardPreview } from '../CardPreview';
+import { PreviewName } from '../CardPreview';
 
 const round = 'size-8 shrink-0 cursor-pointer rounded-full border-0 bg-raised text-bone hover:bg-line disabled:cursor-not-allowed disabled:opacity-40';
 
 function CardLine({ entry, slot, limit, onMove }: { entry: ResolvedEntry; slot: SlotKey; limit?: number; onMove: (to: SlotKey) => void }) {
-  const preview = useCardPreview(entry.card?.image);
   const price = entry.card?.priceUsd;
   const tooDear = limit !== undefined && price !== undefined && price > limit;
   return (
     <li className="flex items-center gap-3 py-1.5 text-sm">
       <span className="w-5 shrink-0 text-right tabular-nums text-muted">{entry.quantity}</span>
-      <span {...preview} className="min-w-0 flex-1 truncate">
-        {entry.name}
-      </span>
+      <PreviewName name={entry.name} card={entry.card} className="min-w-0 flex-1 truncate pointer-coarse:min-h-8" />
       {price !== undefined && (
         <span className={`shrink-0 whitespace-nowrap tabular-nums ${tooDear ? 'text-minus' : 'text-muted'}`} title={tooDear ? 'Over your per-card limit' : undefined}>
           {`$${price.toFixed(2)}`}

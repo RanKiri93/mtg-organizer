@@ -131,4 +131,13 @@ describe('playtest board', () => {
     expect(inZone(n, 'lands')[0].tapped).toBe(false);
     expect(inZone(n, 'hand')).toHaveLength(7);
   });
+
+  it('on the draw, draws for turn 1 before moving on to turn 2', () => {
+    const start = newGame(entries, false, 0, () => 0.5);
+    expect([start.turn, inZone(start, 'hand').length]).toEqual([1, 7]);
+    const first = nextTurn(start);
+    expect([first.turn, inZone(first, 'hand').length]).toEqual([1, 8]);
+    const second = nextTurn(first);
+    expect([second.turn, inZone(second, 'hand').length]).toEqual([2, 9]);
+  });
 });

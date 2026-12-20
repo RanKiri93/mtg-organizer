@@ -9,7 +9,7 @@ import type { BuildResult, PoolLand } from '../../lib/manaBuild';
 import { isLand, type ResolvedEntry } from '../../lib/stats';
 import type { WorkerRequest } from '../../lib/suggest.worker';
 import { CardSearch } from '../CardSearch';
-import { useCardPreview } from '../CardPreview';
+import { PreviewName, useCardPreview } from '../CardPreview';
 import { Button, pct } from '../ui';
 import { useEditor } from './editor';
 
@@ -27,7 +27,7 @@ function landTag(card: Card): string {
 const step = 'inline-flex size-8 cursor-pointer items-center justify-center rounded-full border-0 bg-raised text-bone hover:bg-line disabled:cursor-not-allowed disabled:opacity-30';
 
 function PoolRow({ land, onChange, onRemove }: { land: PoolLand; onChange: (max: number) => void; onRemove: () => void }) {
-  const preview = useCardPreview(land.card.image);
+  const preview = useCardPreview(land.card.image, land.card.backImage);
   return (
     <li className="flex items-center gap-2 border-b border-raised py-1.5 text-sm" {...preview}>
       <button type="button" className={step} aria-label={`One fewer ${land.card.name}`} disabled={land.max <= 1} onClick={() => onChange(land.max - 1)}>
@@ -37,7 +37,7 @@ function PoolRow({ land, onChange, onRemove }: { land: PoolLand; onChange: (max:
       <button type="button" className={step} aria-label={`One more ${land.card.name}`} disabled={land.max >= 4} onClick={() => onChange(land.max + 1)}>
         +
       </button>
-      <span className="ml-1 min-w-0 flex-1 truncate">{land.card.name}</span>
+      <PreviewName rowHovers name={land.card.name} card={land.card} className="ml-1 min-w-0 flex-1 truncate pointer-coarse:min-h-8" />
       <span className="shrink-0 rounded-full bg-raised px-2 py-0.5 text-xs text-soft">{landTag(land.card)}</span>
       {land.card.priceUsd !== undefined && <span className="hidden w-14 shrink-0 text-right text-xs tabular-nums text-muted sm:inline">{`$${land.card.priceUsd.toFixed(2)}`}</span>}
       <button type="button" className={`${step} bg-transparent`} aria-label={`Remove ${land.card.name} from the pool`} onClick={onRemove}>

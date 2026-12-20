@@ -7,7 +7,7 @@ import { readCsv, type OwnedChange } from '../lib/importCollection';
 import { parseDeck, renameCard } from '../lib/parseDeck';
 import { sameCard, type Card } from '../lib/scryfall';
 import { money, totals, unitPrice, wishText } from '../lib/wishlist';
-import { useCardPreview, useTapPreview } from '../components/CardPreview';
+import { PreviewName } from '../components/CardPreview';
 import { CardSearch } from '../components/CardSearch';
 import { CollectionImport, type ImportSource } from '../components/CollectionImport';
 import { NameFixes } from '../components/NameFixes';
@@ -46,23 +46,13 @@ function useCardsFor(rows: { key: string; name: string }[] | undefined) {
 }
 
 const Row = memo(function Row({ item: { row, card, uses, needed, short, spare }, showSpare }: { item: CollectionRow; showSpare: boolean }) {
-  const preview = useCardPreview(card?.image);
-  const tap = useTapPreview(card?.image);
   const price = unitPrice(card);
   return (
     // Rows off screen are skipped until scrolled to, so a collection of thousands stays quick.
     <li className="flex items-center gap-2.5 border-b border-raised py-2 text-sm [contain-intrinsic-size:auto_62px] [content-visibility:auto]">
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex items-baseline gap-2">
-          {tap ? (
-            <button type="button" onClick={tap} className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[15px] text-bone">
-              {row.name}
-            </button>
-          ) : (
-            <span {...preview} className="min-w-0 truncate text-[15px]">
-              {row.name}
-            </span>
-          )}
+          <PreviewName name={row.name} card={card} className="min-w-0 truncate text-[15px]" />
           {price && <span className="shrink-0 text-[12px] tabular-nums text-muted">{money(price)}</span>}
         </div>
         {(uses.length > 0 || showSpare) && (
